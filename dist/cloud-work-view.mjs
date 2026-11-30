@@ -1092,6 +1092,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_WELCOME_HINT_ENABLED: "true",
         CLAUDE_MEM_WORK_STATE_ENABLED: "true",
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
+        CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
+        // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
@@ -1182,6 +1184,8 @@ var init_SettingsDefaultsManager = __esm({
         // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
         CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
         // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
+        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
+        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
         // Embedding function used when creating the Chroma collection. 'default' is
         // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
         // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
@@ -2874,6 +2878,16 @@ var init_session_project = __esm({
   }
 });
 
+// src/services/work-view/request-limits.mjs
+var REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT;
+var init_request_limits = __esm({
+  "src/services/work-view/request-limits.mjs"() {
+    "use strict";
+    REQUEST_ASK_CHARS = 1200;
+    REQUEST_RECORD_LIMIT = 40;
+  }
+});
+
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
@@ -2882,7 +2896,7 @@ function requestMediaSummary(activity) {
   if (!refs.size) return null;
   return { count: refs.size, preview: [...refs.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
 }
-function requestText(value, max = 1200) {
+function requestText(value, max = REQUEST_ASK_CHARS) {
   if (typeof value !== "string") return null;
   const requestSection = value.match(/^\s*#{1,2}\s+My request\s*:\s*(?:\r?\n)?([\s\S]*)$/im);
   const text6 = (requestSection?.[1] ?? value).replace(/<(environment_context|instructions|system-reminder|turn_aborted|permissions|collaboration_mode|skills_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/^\s*#\s*AGENTS\.md instructions[^\n]*(?:\n|$)/gim, " ").replace(/<\/?pasted_content\b[^>]*>/gi, "").trim();
@@ -3129,7 +3143,7 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
     request.workstreams = [...streams.values()];
     request.agentIds.sort((a, b) => Number(subagentIds.has(a)) - Number(subagentIds.has(b)));
     for (const stream of request.workstreams) stream.activity = activityFor(stream.items, request.id, 20);
-    request.activity = activityFor(request.items, request.id, 40);
+    request.activity = activityFor(request.items, request.id, REQUEST_RECORD_LIMIT);
     const media = requestMediaSummary(request.activity);
     if (media) request.media = media;
     const metadata2 = (key) => request.items.map((item) => ({ item, record: item[key] })).filter(({ record: record2 }) => record2).sort((a, b) => (b.record.atEpoch ?? 0) - (a.record.atEpoch ?? 0));
@@ -3175,6 +3189,7 @@ var init_request_projection = __esm({
     init_CanonicalContent();
     init_work_product();
     init_session_project();
+    init_request_limits();
     REQUEST_MEDIA_PREVIEW_LIMIT = 4;
     ENGLISH_ACTION = /\b(?:make|build|create|implement|design|fix|investigate|audit|review|write|rewrite|show|see|find|search|explain|compare|help|convert|add|remove|update|rename|run|test|verify|deploy|analyze|analyse|read|tell|open|generate|ship|merge|commit|push|release|publish|set up|i want|i need|can you|could you|would you|how (?:can|do|does|is)|what (?:is|are|does|did)|why (?:is|are|does|did)|do we|do you|(?:is|are|seems?|looks?) (?:broken|failing|wrong)|doesn'?t work|not working)\b/i;
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
@@ -3209,6 +3224,164 @@ var init_owner_goals = __esm({
     OWNER_GOALS_LIST = "owner-goals";
     GOAL_KINDS = ["focus-area", "ask"];
     LEGACY_GOAL_KINDS = { priority: "focus-area", "open-ask": "ask" };
+  }
+});
+
+// src/services/work-view/my-rules.mjs
+import { createHash as createHash5 } from "node:crypto";
+function quoteLines(quotes) {
+  return quotes.slice(0, MAX_QUOTES).map((quote2) => {
+    const at = quote2.at && Number.isFinite(Date.parse(quote2.at)) ? new Date(quote2.at).toISOString().slice(0, 16).replace("T", " ") : "";
+    return `${at} | ${shortQuote(String(quote2.quote).replace(/\s+/g, " ").trim())}`;
+  }).join("\n");
+}
+function parseQuoteLines(value, kind) {
+  if (typeof value !== "string") return [];
+  return value.split("\n").flatMap((line) => {
+    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
+    if (!match) return [];
+    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
+  });
+}
+function suggestionsFromStory(story) {
+  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
+  return preferences.filter((preference2) => text(preference2?.preference)).map((preference2) => {
+    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text(quote2.quote)), kind: preference2.kind }));
+    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    return {
+      ruleId: ruleIdForPreference(preference2.preference),
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
+      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
+      when: text(preference2.when),
+      then: story.source === "hosted-intent" ? String(preference2.preference) : text(preference2.preference),
+      setBy: "learned",
+      status: "suggested",
+      kind: preference2.kind ?? "directive",
+      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
+      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
+      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
+      quotes,
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+  });
+}
+function buildRules(state, ledger) {
+  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
+  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  for (const task of ruleTasks) {
+    const fields = task.fields;
+    const ruleId = text(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    const base = rules.get(ruleId) ?? {
+      ruleId,
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      when: "",
+      then: "",
+      setBy: "owner",
+      status: "on",
+      kind: "directive",
+      source: "you",
+      timesSeen: 1,
+      latestAt: null,
+      quotes: [],
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
+    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
+    const quotesTotal = quoteCount(fields.quotes_total);
+    rules.set(ruleId, {
+      ...base,
+      scopeTier,
+      scopeName: scopeTier === "everywhere" ? "Everywhere" : text(fields.scope_name) || base.scopeName,
+      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
+      then: text(fields.then) || base.then,
+      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
+      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
+      source: text(fields.source) || base.source,
+      timesSeen: count(fields.times_seen) ?? base.timesSeen,
+      latestAt: text(fields.latest_at) || base.latestAt,
+      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
+      // The local story may still supply quotes that did not fit in the synced row.
+      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
+      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
+      replacedBy: text(fields.replaced_by) || null,
+      replacedAt: text(fields.replaced_at) || null,
+      savedAt: task.updatedAt
+    });
+  }
+  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
+  for (const rule of shown) {
+    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
+    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
+  }
+  const story = ledger?.story ?? null;
+  return {
+    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
+    rulesLearning: story ? {
+      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
+      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
+      reviewsRead: Object.keys(ledger.progress ?? {}).length,
+      writtenAt: story.writtenAt ?? null
+    } : null
+  };
+}
+function ruleRowFields(rule) {
+  const fields = {
+    task: ruleTaskName(rule.ruleId),
+    rule_id: rule.ruleId,
+    scope_tier: rule.scopeTier,
+    scope_name: rule.scopeTier === "everywhere" ? "Everywhere" : rule.scopeName,
+    when: rule.when ?? "",
+    then: rule.then,
+    set_by: rule.setBy,
+    status: rule.status,
+    source: rule.source,
+    replaced_by: rule.replacedBy ?? null,
+    replaced_at: rule.replacedAt ?? null,
+    quotes: quoteLines(rule.quotes ?? []),
+    times_seen: rule.timesSeen ?? 1,
+    latest_at: rule.latestAt ?? null
+  };
+  let quotes = (rule.quotes ?? []).slice(0, MAX_QUOTES);
+  const quotesTotal = Math.max(rule.quotes?.length ?? 0, quoteCount(rule.quotesTotal) ?? 0);
+  if (quotesTotal > quotes.length) fields.quotes_total = quotesTotal;
+  while (JSON.stringify(fields).length > 2e3 && quotes.length) {
+    quotes = quotes.slice(0, -1);
+    fields.quotes = quoteLines(quotes);
+    fields.quotes_total = quotesTotal;
+  }
+  if (JSON.stringify(fields).length > 2e3) throw new RangeError("This rule is too long to save. Shorten it.");
+  return fields;
+}
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, ruleTaskName, text, count, quoteCount, shortQuote, ruleScopeId;
+var init_my_rules = __esm({
+  "src/services/work-view/my-rules.mjs"() {
+    "use strict";
+    MY_RULES_LIST = "my-rules";
+    RULE_TASK_PREFIX = "Rule: ";
+    RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
+    RULE_SET_BY = ["owner", "approved", "learned"];
+    SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
+    MAX_QUOTES = 3;
+    MAX_QUOTE_CHARS = 200;
+    isMyRulesList = (name) => name === MY_RULES_LIST;
+    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
+    ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
+    text = (value) => typeof value === "string" ? value.trim() : "";
+    count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+    quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote2;
+    ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
   }
 });
 
@@ -3555,7 +3728,7 @@ var NAV_LABELS;
 var init_nav_words = __esm({
   "src/services/work-view/nav-words.mjs"() {
     "use strict";
-    NAV_LABELS = Object.freeze(["my focus", "my work", "my rules", "other", "suggested", "past focus", "monitor", "steer"]);
+    NAV_LABELS = Object.freeze(["my focus", "my work", "my rules", "other", "suggested", "past focus", "focus areas", "review stack"]);
   }
 });
 
@@ -3567,6 +3740,16 @@ function doneAtAfterChange({ statusBefore, doneAtBefore, statusAfter, changedAt 
 var init_focus_done_date = __esm({
   "src/services/work-view/focus-done-date.mjs"() {
     "use strict";
+  }
+});
+
+// src/services/work-view/sub-focus-rules.mjs
+var SUB_FOCUS_MIN_REQUESTS, SUB_FOCUS_MIN_CARDS;
+var init_sub_focus_rules = __esm({
+  "src/services/work-view/sub-focus-rules.mjs"() {
+    "use strict";
+    SUB_FOCUS_MIN_REQUESTS = 2;
+    SUB_FOCUS_MIN_CARDS = 2;
   }
 });
 
@@ -3612,6 +3795,37 @@ function placementRowFields(placement) {
     evidence: text3(placement.evidence) || null
   }, "placement");
 }
+function subFocusRowFields(subFocus) {
+  const subFocusId2 = text3(subFocus.subFocusId);
+  if (!subFocusId2) throw new Error("A sub focus needs an id.");
+  const focusAreaId = text3(subFocus.focusAreaId);
+  if (!focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) throw new Error(`A sub focus needs the focus area it is in, never "${OTHER_FOCUS_AREA_ID}".`);
+  if (!text3(subFocus.name)) throw new Error("A sub focus needs a name.");
+  if (!SUB_FOCUS_DECIDED_BY.includes(subFocus.decidedBy)) throw new Error(`Unknown sub focus writer: ${subFocus.decidedBy}`);
+  return fitsOneWrite({
+    task: subFocusTaskName(subFocusId2),
+    sub_focus_id: subFocusId2,
+    focus_area_id: focusAreaId,
+    name: text3(subFocus.name),
+    decided_by: subFocus.decidedBy,
+    merged_into: text3(subFocus.mergedInto) || null
+  }, "sub focus");
+}
+function subFocusPlacementRowFields(placement) {
+  const anchor2 = text3(placement.anchorConversationKey);
+  if (!anchor2) throw new Error("A sub focus placement needs the request's anchor conversation key.");
+  const focusAreaId = text3(placement.focusAreaId);
+  if (!focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) throw new Error(`A sub focus placement needs the focus area it was made in, never "${OTHER_FOCUS_AREA_ID}".`);
+  if (placement.subFocusId !== null && !text3(placement.subFocusId)) throw new Error("A sub focus placement needs a sub focus id, or null for none.");
+  if (!PLACEMENT_PLACED_BY.includes(placement.placedBy)) throw new Error(`Unknown sub focus placement writer: ${placement.placedBy}`);
+  return fitsOneWrite({
+    task: subFocusPlacementTaskName(anchor2),
+    anchor_conversation_key: anchor2,
+    sub_focus_id: placement.subFocusId === null ? null : text3(placement.subFocusId),
+    focus_area_id: focusAreaId,
+    placed_by: placement.placedBy
+  }, "sub focus placement");
+}
 function applyPatch(target, fields) {
   for (const [key, value] of Object.entries(fields)) {
     if (key === "task") continue;
@@ -3623,12 +3837,19 @@ function buildFocusAreas(state, { localDeviceId = null } = {}) {
   if (typeof state.entryCount === "number" && state.events.length !== state.entryCount) {
     throw new Error("My Focus needs every work-state row; the events were cut.");
   }
-  const areas = /* @__PURE__ */ new Map(), placements = /* @__PURE__ */ new Map();
+  const areas = /* @__PURE__ */ new Map(), placements = /* @__PURE__ */ new Map(), subFocusRows = /* @__PURE__ */ new Map(), subFocusPlacements = /* @__PURE__ */ new Map();
   let otherPassHash = null;
+  const subFocusPassHashes = /* @__PURE__ */ new Map();
+  const subFocusFailedHashes = /* @__PURE__ */ new Map();
   for (const event2 of [...state.events].reverse()) {
     if (!isMyFocusList(event2.listName)) continue;
     if (event2.task === null) {
-      if (localDeviceId !== null && event2.sourceOrder?.[1] === localDeviceId && Object.hasOwn(event2.fields, "other_pass_hash")) otherPassHash = text3(event2.fields.other_pass_hash) || null;
+      if (localDeviceId !== null && event2.sourceOrder?.[1] === localDeviceId) {
+        if (Object.hasOwn(event2.fields, "other_pass_hash")) otherPassHash = text3(event2.fields.other_pass_hash) || null;
+        const passArea = text3(event2.fields.sub_focus_area_id);
+        if (passArea && Object.hasOwn(event2.fields, "sub_focus_pass_hash")) subFocusPassHashes.set(passArea, text3(event2.fields.sub_focus_pass_hash) || null);
+        if (passArea && Object.hasOwn(event2.fields, "sub_focus_failed_hash")) subFocusFailedHashes.set(passArea, text3(event2.fields.sub_focus_failed_hash) || null);
+      }
       continue;
     }
     if (event2.task.startsWith(FOCUS_AREA_TASK_PREFIX)) {
@@ -3653,8 +3874,43 @@ function buildFocusAreas(state, { localDeviceId = null } = {}) {
       applyPatch(placement[placedBy].fields, event2.fields);
       placement[placedBy].device = event2.sourceOrder?.[1] ?? null;
       placements.set(anchor2, placement);
+    } else if (event2.task.startsWith(SUB_FOCUS_TASK_PREFIX)) {
+      const subFocusId2 = text3(event2.fields.sub_focus_id) || event2.task.slice(SUB_FOCUS_TASK_PREFIX.length);
+      const decidedBy = event2.fields.decided_by;
+      if (!SUB_FOCUS_DECIDED_BY.includes(decidedBy)) throw new Error(`Sub focus ${subFocusId2} has an unknown writer: ${decidedBy}`);
+      const subFocus = subFocusRows.get(subFocusId2) ?? { fields: {}, ownerDecided: false };
+      if (subFocus.ownerDecided && decidedBy === "system") continue;
+      const focusAreaId = subFocus.fields.focus_area_id;
+      applyPatch(subFocus.fields, event2.fields);
+      if (focusAreaId) subFocus.fields.focus_area_id = focusAreaId;
+      if (decidedBy === "owner") subFocus.ownerDecided = true;
+      subFocusRows.set(subFocusId2, subFocus);
+    } else if (event2.task.startsWith(SUB_FOCUS_PLACEMENT_TASK_PREFIX)) {
+      const anchor2 = text3(event2.fields.anchor_conversation_key) || event2.task.slice(SUB_FOCUS_PLACEMENT_TASK_PREFIX.length);
+      const placedBy = event2.fields.placed_by;
+      if (!PLACEMENT_PLACED_BY.includes(placedBy)) throw new Error(`A sub focus placement has an unknown writer: ${placedBy}`);
+      const placement = subFocusPlacements.get(anchor2) ?? { owner: null, router: null };
+      placement[placedBy] ??= {};
+      applyPatch(placement[placedBy], event2.fields);
+      subFocusPlacements.set(anchor2, placement);
     }
   }
+  const subFocuses = [...subFocusRows].map(([subFocusId2, { fields }]) => {
+    if (!text3(fields.name)) throw new Error(`Sub focus ${subFocusId2} has no name.`);
+    const focusAreaId = text3(fields.focus_area_id);
+    if (!focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) throw new Error(`Sub focus ${subFocusId2} names no focus area it is in.`);
+    return { subFocusId: subFocusId2, focusAreaId, name: text3(fields.name), decidedBy: fields.decided_by, mergedInto: text3(fields.merged_into) || null };
+  });
+  const subFocusById = new Map(subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus]));
+  const resolveSubFocus = (subFocusId2) => {
+    const seen = /* @__PURE__ */ new Set();
+    let subFocus = subFocusById.get(subFocusId2);
+    while (subFocus?.mergedInto && !seen.has(subFocus.subFocusId)) {
+      seen.add(subFocus.subFocusId);
+      subFocus = subFocusById.get(subFocus.mergedInto);
+    }
+    return subFocus && !subFocus.mergedInto ? subFocus : null;
+  };
   const focusAreas = [...areas].map(([focusAreaId, { fields, savedAt, doneAt }]) => {
     if (!text3(fields.name)) throw new Error(`Focus area ${focusAreaId} has no name.`);
     if (!FOCUS_AREA_STATUSES.includes(fields.status)) throw new Error(`Focus area ${focusAreaId} has an unknown status: ${fields.status}`);
@@ -3672,7 +3928,8 @@ function buildFocusAreas(state, { localDeviceId = null } = {}) {
       evidence: text3(fields.evidence) || null,
       decidedBy: fields.decided_by,
       savedAt,
-      doneAt
+      doneAt,
+      subFocuses: []
     };
   }).sort((a, b) => (a.ownerRank ?? Infinity) - (b.ownerRank ?? Infinity) || (a.priorityRank ?? Infinity) - (b.priorityRank ?? Infinity) || a.name.localeCompare(b.name));
   const byId = new Map(focusAreas.map((area) => [area.focusAreaId, area]));
@@ -3686,6 +3943,9 @@ function buildFocusAreas(state, { localDeviceId = null } = {}) {
     }
     return area && !area.mergedInto && area.status !== "dismissed" ? area.focusAreaId : null;
   };
+  for (const { subFocusId: subFocusId2, focusAreaId, name, decidedBy, mergedInto } of subFocuses) {
+    if (!mergedInto) byId.get(resolve4(focusAreaId))?.subFocuses.push({ subFocusId: subFocusId2, name, decidedBy });
+  }
   const focusAreaIdByAnchor = /* @__PURE__ */ new Map();
   const placementsByAnchor = /* @__PURE__ */ new Map();
   const side = (written) => written && { focusAreaId: text3(written.fields.focus_area_id), basis: text3(written.fields.basis) || null, evidence: text3(written.fields.evidence) || null, device: written.device };
@@ -3694,20 +3954,38 @@ function buildFocusAreas(state, { localDeviceId = null } = {}) {
     if (focusAreaId) focusAreaIdByAnchor.set(anchor2, focusAreaId);
     placementsByAnchor.set(anchor2, { owner: side(owner), router: side(router) });
   }
-  return { focusAreas, focusAreaIdByAnchor, placementsByAnchor, resolveFocusAreaId: resolve4, otherPassHash };
+  const subFocusPlacementFor = (anchor2, focusAreaId) => {
+    const placement = subFocusPlacements.get(anchor2);
+    if (!placement || !focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) return null;
+    for (const placedBy of ["owner", "router"]) {
+      const fields = placement[placedBy];
+      if (!fields || resolve4(text3(fields.focus_area_id)) !== focusAreaId) continue;
+      if (!text3(fields.sub_focus_id)) return { placedBy, subFocusId: null };
+      const subFocus = resolveSubFocus(text3(fields.sub_focus_id));
+      if (subFocus && resolve4(subFocus.focusAreaId) === focusAreaId) return { placedBy, subFocusId: subFocus.subFocusId };
+    }
+    return null;
+  };
+  const subFocusIdByAnchor = /* @__PURE__ */ new Map();
+  for (const anchor2 of subFocusPlacements.keys()) {
+    const subFocusId2 = subFocusPlacementFor(anchor2, focusAreaIdByAnchor.get(anchor2))?.subFocusId;
+    if (subFocusId2) subFocusIdByAnchor.set(anchor2, subFocusId2);
+  }
+  return { focusAreas, focusAreaIdByAnchor, placementsByAnchor, resolveFocusAreaId: resolve4, otherPassHash, subFocusIdByAnchor, subFocusPlacementFor, subFocusPassHashes, subFocusFailedHashes };
 }
 function anchorConversationKeyFor(request, ledger) {
   const anchor2 = (request.groupId ? ledger?.groups?.groups?.[request.groupId]?.anchor : null) || request.conversationKey;
   return typeof anchor2 === "string" && anchor2 ? anchor2 : null;
 }
-function placeRequests(humanRequests, focusAreaIdByAnchor, ledger) {
+function placeRequests(humanRequests, focusAreaIdByAnchor, ledger, subFocusIdByAnchor = /* @__PURE__ */ new Map()) {
   return humanRequests.map((request) => {
     const anchorConversationKey = anchorConversationKeyFor(request, ledger);
     const focusAreaId = anchorConversationKey ? focusAreaIdByAnchor.get(anchorConversationKey) : void 0;
-    return { ...request, anchorConversationKey, ...focusAreaId ? { focusAreaId } : {} };
+    const subFocusId2 = focusAreaId ? subFocusIdByAnchor.get(anchorConversationKey) : void 0;
+    return { ...request, anchorConversationKey, ...focusAreaId ? { focusAreaId } : {}, ...subFocusId2 ? { subFocusId: subFocusId2 } : {} };
   });
 }
-var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, isMyFocusList, focusAreaTaskName, placementTaskName, text3, rank;
+var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, SUB_FOCUS_TASK_PREFIX, SUB_FOCUS_PLACEMENT_TASK_PREFIX, SUB_FOCUS_DECIDED_BY, isMyFocusList, focusAreaTaskName, placementTaskName, subFocusTaskName, subFocusPlacementTaskName, text3, rank;
 var init_my_focus = __esm({
   "src/services/work-view/my-focus.mjs"() {
     "use strict";
@@ -3715,6 +3993,7 @@ var init_my_focus = __esm({
     init_work_state_reduce();
     init_nav_words();
     init_focus_done_date();
+    init_sub_focus_rules();
     MY_FOCUS_LIST = "my-focus";
     OTHER_FOCUS_AREA_ID = "other";
     FOCUS_AREA_TASK_PREFIX = "Focus area: ";
@@ -3725,9 +4004,14 @@ var init_my_focus = __esm({
     PROPOSAL_KINDS = Object.freeze(Object.keys(PROPOSAL_SOURCES));
     FOCUS_AREA_DECIDED_BY = ["owner", "system", "owner-restore"];
     PLACEMENT_PLACED_BY = ["router", "owner"];
+    SUB_FOCUS_TASK_PREFIX = "Sub focus: ";
+    SUB_FOCUS_PLACEMENT_TASK_PREFIX = "Sub focus placement: ";
+    SUB_FOCUS_DECIDED_BY = ["owner", "system"];
     isMyFocusList = (name) => name === MY_FOCUS_LIST;
     focusAreaTaskName = (focusAreaId) => `${FOCUS_AREA_TASK_PREFIX}${focusAreaId}`;
     placementTaskName = (anchorConversationKey) => `${PLACEMENT_TASK_PREFIX}${anchorConversationKey}`;
+    subFocusTaskName = (subFocusId2) => `${SUB_FOCUS_TASK_PREFIX}${subFocusId2}`;
+    subFocusPlacementTaskName = (anchorConversationKey) => `${SUB_FOCUS_PLACEMENT_TASK_PREFIX}${anchorConversationKey}`;
     text3 = (value) => typeof value === "string" ? value.trim() : "";
     rank = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
   }
@@ -3897,6 +4181,15 @@ var init_shared_file_hooks = __esm({
   }
 });
 
+// src/services/work-view/progress-states.mjs
+var PROGRESS_STATES;
+var init_progress_states = __esm({
+  "src/services/work-view/progress-states.mjs"() {
+    "use strict";
+    PROGRESS_STATES = ["shipped", "in-progress", "stalled", "abandoned", "unknown"];
+  }
+});
+
 // src/services/work-view/request-groups.mjs
 import { createHash as createHash6 } from "node:crypto";
 import { homedir as homedir7 } from "node:os";
@@ -3989,7 +4282,7 @@ function openSuggestions(ledger) {
     at: suggestion.at ?? null
   }));
 }
-var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, emptyGroups, textTarget;
+var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, emptyGroups, textTarget, SUB_FOCUS_AREA_MIN_REQUESTS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -3997,8 +4290,12 @@ var init_request_groups = __esm({
     init_owner_goals();
     init_session_project();
     init_my_focus();
+    init_sub_focus_rules();
     init_shared_file_hooks();
     init_work_state_status();
+    init_work_state_reduce();
+    init_my_rules();
+    init_progress_states();
     init_atomic_json();
     init_request_projection();
     DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join9(homedir7(), ".claude-mem");
@@ -4008,6 +4305,7 @@ var init_request_groups = __esm({
     groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     textTarget = (max) => Math.floor(max * 0.75 / 10) * 10;
+    SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
   }
 });
 
@@ -4034,160 +4332,7 @@ import { createHash as createHash12 } from "node:crypto";
 // src/services/work-view/agent-view.mjs
 init_request_projection();
 init_owner_goals();
-
-// src/services/work-view/my-rules.mjs
-import { createHash as createHash5 } from "node:crypto";
-var MY_RULES_LIST = "my-rules";
-var RULE_TASK_PREFIX = "Rule: ";
-var RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
-var RULE_SET_BY = ["owner", "approved", "learned"];
-var SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
-var MAX_QUOTES = 3;
-var MAX_QUOTE_CHARS = 200;
-var isMyRulesList = (name) => name === MY_RULES_LIST;
-var ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
-var ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
-var text = (value) => typeof value === "string" ? value.trim() : "";
-var count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
-var quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-var shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote2;
-function quoteLines(quotes) {
-  return quotes.slice(0, MAX_QUOTES).map((quote2) => {
-    const at = quote2.at && Number.isFinite(Date.parse(quote2.at)) ? new Date(quote2.at).toISOString().slice(0, 16).replace("T", " ") : "";
-    return `${at} | ${shortQuote(String(quote2.quote).replace(/\s+/g, " ").trim())}`;
-  }).join("\n");
-}
-function parseQuoteLines(value, kind) {
-  if (typeof value !== "string") return [];
-  return value.split("\n").flatMap((line) => {
-    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
-    if (!match) return [];
-    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
-  });
-}
-var ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
-function suggestionsFromStory(story) {
-  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text(quote2.quote)), kind: preference2.kind }));
-    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
-    return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
-      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
-      when: text(preference2.when),
-      then: story.source === "hosted-intent" ? String(preference2.preference) : text(preference2.preference),
-      setBy: "learned",
-      status: "suggested",
-      kind: preference2.kind ?? "directive",
-      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
-      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
-      quotes,
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-  });
-}
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
-  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
-  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
-  for (const task of ruleTasks) {
-    const fields = task.fields;
-    const ruleId = text(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
-    const base = rules.get(ruleId) ?? {
-      ruleId,
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      when: "",
-      then: "",
-      setBy: "owner",
-      status: "on",
-      kind: "directive",
-      source: "you",
-      timesSeen: 1,
-      latestAt: null,
-      quotes: [],
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
-    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
-    const quotesTotal = quoteCount(fields.quotes_total);
-    rules.set(ruleId, {
-      ...base,
-      scopeTier,
-      scopeName: scopeTier === "everywhere" ? "Everywhere" : text(fields.scope_name) || base.scopeName,
-      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
-      then: text(fields.then) || base.then,
-      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
-      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
-      source: text(fields.source) || base.source,
-      timesSeen: count(fields.times_seen) ?? base.timesSeen,
-      latestAt: text(fields.latest_at) || base.latestAt,
-      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
-      // The local story may still supply quotes that did not fit in the synced row.
-      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
-      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
-      replacedBy: text(fields.replaced_by) || null,
-      replacedAt: text(fields.replaced_at) || null,
-      savedAt: task.updatedAt
-    });
-  }
-  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
-  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
-  for (const rule of shown) {
-    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
-    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
-  }
-  const story = ledger?.story ?? null;
-  return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
-    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
-    rulesLearning: story ? {
-      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
-      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
-      reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
-    } : null
-  };
-}
-function ruleRowFields(rule) {
-  const fields = {
-    task: ruleTaskName(rule.ruleId),
-    rule_id: rule.ruleId,
-    scope_tier: rule.scopeTier,
-    scope_name: rule.scopeTier === "everywhere" ? "Everywhere" : rule.scopeName,
-    when: rule.when ?? "",
-    then: rule.then,
-    set_by: rule.setBy,
-    status: rule.status,
-    source: rule.source,
-    replaced_by: rule.replacedBy ?? null,
-    replaced_at: rule.replacedAt ?? null,
-    quotes: quoteLines(rule.quotes ?? []),
-    times_seen: rule.timesSeen ?? 1,
-    latest_at: rule.latestAt ?? null
-  };
-  let quotes = (rule.quotes ?? []).slice(0, MAX_QUOTES);
-  const quotesTotal = Math.max(rule.quotes?.length ?? 0, quoteCount(rule.quotesTotal) ?? 0);
-  if (quotesTotal > quotes.length) fields.quotes_total = quotesTotal;
-  while (JSON.stringify(fields).length > 2e3 && quotes.length) {
-    quotes = quotes.slice(0, -1);
-    fields.quotes = quoteLines(quotes);
-    fields.quotes_total = quotesTotal;
-  }
-  if (JSON.stringify(fields).length > 2e3) throw new RangeError("This rule is too long to save. Shorten it.");
-  return fields;
-}
-
-// src/services/work-view/agent-view.mjs
+init_my_rules();
 init_my_focus();
 init_work_product();
 
@@ -4261,6 +4406,7 @@ function observationMediaFromMetadata(metadataJson) {
 
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
+init_my_rules();
 init_owner_goals();
 init_request_judge();
 init_atomic_json();
@@ -4600,7 +4746,8 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
       url: `/api/work-view/evidence/work-state/${event2?.id ?? item.latestEntryId}`
     };
     group.work.push(entry);
-    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    const writtenIn = session && event2 && linkedEvent?.id === event2.id ? conversationKey(session) : null;
+    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
   }
   const observationBuckets = /* @__PURE__ */ new Map();
   function observationBucket(group, observation, session, request, requestKey, key, { withSummary }) {
@@ -4637,7 +4784,7 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     const session = sessionsByMemory.get(observation.memory_session_id);
     const group = getGroup({ session, agentId: observation.agent_id, agentType: observation.agent_type, project: observation.project });
     const media = observation.media;
-    const observationActivity = { id: `observation:${observation.id}`, kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
+    const observationActivity = { id: `observation:${observation.id}`, conversationKey: conversationKey(session), kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
     if (!group.isSubagent) {
       const requestKey = confirmedRequestKey(session, observation.prompt_number);
       observationBucket(group, observation, session, requestFor(session, observation.prompt_number), requestKey, mainKey(group, observation), { withSummary: true });
@@ -4701,7 +4848,7 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
   }).sort((a, b) => String(b.presence.lastActivityAt ?? "").localeCompare(String(a.presence.lastActivityAt ?? "")));
   const recentActivity = activity.sort((a, b) => b.atEpoch - a.atEpoch).slice(0, activityLimit);
   const requestProjection = buildHumanRequests({ agents, recentActivity }, records, { titleCache, ledger, onProductFile, localFiles, getProjectRoot });
-  const { focusAreas, focusAreaIdByAnchor } = buildFocusAreas(state);
+  const { focusAreas, focusAreaIdByAnchor, subFocusIdByAnchor } = buildFocusAreas(state);
   return {
     version: 1,
     generatedAt: stamp(now),
@@ -4714,7 +4861,7 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     ...buildRules(state, ledger),
     ...requestProjection,
     focusAreas,
-    humanRequests: placeRequests(requestProjection.humanRequests, focusAreaIdByAnchor, ledger),
+    humanRequests: placeRequests(requestProjection.humanRequests, focusAreaIdByAnchor, ledger, subFocusIdByAnchor),
     coverage: { workRows: candidates.length, workLimit, linkedWork, ownerWork, unattributedWork, observations: observations.length, observationLimit: 300, summaries: summaries.length, livePresenceAvailable: false, summaryMethod: "bounded-recorded-text", fullHistoryUrl: "/viewer" }
   };
 }
@@ -4831,6 +4978,15 @@ function measuredEstimate(readings, shipped, now) {
   if (startOfDay(finish) < startOfDay(now)) return null;
   return `${ESTIMATE_PREFIX}${MONTH_DAY(finish)}`;
 }
+
+// src/ui/my-work/src/data-sub-focuses.ts
+var SAMPLE_SUB_FOCUS_OF_REQUEST = {
+  "r1": "sf-viewer-live",
+  "r4": "sf-viewer-lists",
+  "r6": "sf-viewer-live",
+  "r7": "sf-viewer-lists",
+  "r8": "sf-viewer-notes"
+};
 
 // src/ui/my-work/src/data.ts
 var EVIDENCE_KINDS = ["prompt", "work-state", "observation", "summary", "session", "record"];
@@ -4965,8 +5121,82 @@ var SAMPLE_REQUESTS = [
       { title: "Usage first", tasks: [{ name: "Current usage table", done: true }] },
       { title: "Forecasts", tasks: [{ name: "Two forecast drafts", done: true }, { name: "Keep one, remove the other", done: false }] }
     ]
+  },
+  // More of the Viewer area's requests, so the sample area opens into sub focus cards (design pass Phase 8; their sub
+  // focuses come from data-sub-focuses.ts). None waits on you or is working, so Home's lead stays as it was.
+  {
+    ...emptyRequest,
+    id: "r6",
+    title: "Show which cards are live right now",
+    summary: "Mark a card live only while its agent is writing, and say since when.",
+    focusAreaId: "fa-viewer",
+    askedBy: "Alex",
+    agentId: "claude",
+    startedAt: "Oct 18, 6:40 am",
+    startedAtIso: "2026-10-18T06:40:00-07:00",
+    runningForMs: 26 * 6e4,
+    stage: "Planning",
+    state: "idle",
+    progress: { percent: 20, readings: 1, reviewedAt: "Oct 18", history: [20], coverage: { reviewed: 1, total: 2 } },
+    estimate: null,
+    next: { who: "bot", text: "Read when each agent last wrote" }
+  },
+  {
+    ...emptyRequest,
+    id: "r7",
+    title: "Sort the list by any column",
+    summary: "Sort by status, progress or start, newest first by default.",
+    focusAreaId: "fa-viewer",
+    askedBy: "Sam",
+    agentId: "codex",
+    startedAt: "Oct 15, 4:12 pm",
+    startedAtIso: "2026-10-15T16:12:00-07:00",
+    runningForMs: 3 * 36e5,
+    stage: "Building",
+    state: "idle",
+    progress: { percent: 60, readings: 2, reviewedAt: "Oct 17", history: [30, 60], coverage: { reviewed: 2, total: 2 } },
+    estimate: null,
+    next: { who: "bot", text: "Add the Started column sort" }
+  },
+  {
+    ...emptyRequest,
+    id: "r8",
+    title: "Write the My Work release notes",
+    summary: "What changed in the live viewer, in plain words, for the release page.",
+    focusAreaId: "fa-viewer",
+    askedBy: "Alex",
+    agentId: "claude",
+    startedAt: "Oct 18, 9:05 am",
+    startedAtIso: "2026-10-18T09:05:00-07:00",
+    runningForMs: 2 * 36e5,
+    stage: "Shipped",
+    state: "shipped",
+    progress: { percent: 100, readings: 2, reviewedAt: "Oct 19", completedAt: "Oct 18", history: [60, 100], coverage: { reviewed: 1, total: 1 } },
+    estimate: null,
+    next: { who: "human", text: "Post the notes with the release" }
+  },
+  {
+    ...emptyRequest,
+    id: "r9",
+    title: "Keep the viewer readable in dark mode",
+    summary: "Check the contrast of every card and badge in the dark theme.",
+    focusAreaId: "fa-viewer",
+    askedBy: "Priya",
+    agentId: "gemini",
+    startedAt: "Oct 12, 11:20 am",
+    startedAtIso: "2026-10-12T11:20:00-07:00",
+    runningForMs: 40 * 6e4,
+    stage: "Planning",
+    state: "idle",
+    progress: { percent: null, readings: 0, reviewedAt: "—", history: [] },
+    estimate: null,
+    next: { who: "bot", missing: "not-recorded" }
   }
 ];
+for (const request of SAMPLE_REQUESTS) {
+  const subFocusId2 = SAMPLE_SUB_FOCUS_OF_REQUEST[request.id];
+  if (subFocusId2) request.subFocusId = subFocusId2;
+}
 function assertConsistentRequest(request) {
   const problem = (() => {
     const { state, stage, progress, next } = request;
@@ -5015,6 +5245,7 @@ function createFocusAreaResolver(areas) {
     return result;
   };
 }
+var toSubFocus = (subFocus) => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy });
 var toAsk = (item) => ({ id: item.id, title: item.title, timesAsked: item.timesAsked, latestAt: item.latestAt, quotes: item.quotes });
 var newerStamp = (a, b) => a > b ? a : b;
 function toFocusModel(raw, minedAreas, minedAsks) {
@@ -5030,6 +5261,7 @@ function toFocusModel(raw, minedAreas, minedAsks) {
     mergedInto: area.mergedInto,
     evidence: area.evidence,
     doneAt: area.doneAt ?? null,
+    subFocuses: (area.subFocuses ?? []).map(toSubFocus),
     timesAsked: null,
     latestAt: null,
     quotes: [],
@@ -5097,14 +5329,16 @@ var STATUS = {
   unknown: { label: "Update recorded", rank: 4 },
   closed: { label: "Closed", rank: 6 }
 };
-function normalizeRequestStatus({ items, lifecycle, checked, progressState, progressPercent }, now) {
+var OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES = ["in-progress", "todo", "unknown", "quiet"];
+function normalizeRequestStatus({ items, lifecycle, checked, progressState, progressPercent, ownerMoveRecorded }, now) {
   let status = statusFor(items, now);
   const recordedStatus = lifecycle?.explicit ? normalizeRecordedStatus(lifecycle.status) : null;
   const lifecycleStatus = !lifecycle?.explicit ? null : SHIPPED_LIFECYCLE_VALUES.includes(recordedStatus) ? "shipped" : lifecycle.complete === true || COMPLETE_LIFECYCLE_VALUES.includes(recordedStatus) ? "done" : recordedStatus;
   if (status === "done" && !["done", "shipped"].includes(lifecycleStatus ?? "")) status = "unknown";
   if (lifecycleStatus && lifecycleStatus in STATUS) status = lifecycleStatus;
   if (progressState === "shipped") status = "shipped";
-  else if (progressPercent === 100 && ["in-progress", "todo", "unknown", "quiet"].includes(status)) status = "needs-review";
+  else if (progressPercent === 100 && OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES.includes(status)) status = "needs-review";
+  else if (ownerMoveRecorded && OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES.includes(status)) status = "needs-you";
   if (checked && (status === "done" || status === "needs-review")) status = "checked";
   return status;
 }
@@ -5146,6 +5380,7 @@ function repeatsOwnerWords(text6, words2) {
 var SOLO_REQUESTER = "You";
 
 // src/ui/my-work/src/live/to-work-model.ts
+init_request_limits();
 var THIS_COMPUTER = { id: "this-computer", name: "This computer", syncedMinutesAgo: 0, online: true };
 var UNRECORDED_AGENT = { id: "agent-not-recorded", tool: "other", name: "Agent not recorded", role: "Recorded work", deviceId: THIS_COMPUTER.id };
 var RECORDED_SESSION_ROLE = "Recorded session";
@@ -5226,6 +5461,17 @@ function parseRecordKey(key) {
   if (!Array.isArray(parsed)) throw new Error(`Record key is not an array: ${key}`);
   return parsed.map(String);
 }
+function promptQuote(value) {
+  if (!meaningful(value)) return "";
+  const text6 = value.replace(/\r\n?/g, "\n").replace(/<(environment_context|instructions|system-reminder|AGENTS)\b[\s\S]*?<\/\1>/gi, " ").trim();
+  if (!text6 || /^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text6)) return "";
+  return text6.length > REQUEST_ASK_CHARS ? `${text6.slice(0, REQUEST_ASK_CHARS - 1).trimEnd()}…` : text6;
+}
+function recordedConversation(key) {
+  if (!key) return {};
+  const [kind, platform, conversationSessionId] = parseRecordKey(key);
+  return kind === "conversation" && platform && conversationSessionId ? { latestRecordConversation: { platform, conversationSessionId } } : {};
+}
 function toAgent(agent, parentId) {
   const tool = KNOWN_TOOLS.includes(agent.platformSource) ? agent.platformSource : "other";
   const mapped = { id: agent.id, tool, name: agent.label, role: agent.sessionTitle ?? lastPathSegment(agent.project) ?? RECORDED_SESSION_ROLE, deviceId: THIS_COMPUTER.id };
@@ -5295,12 +5541,13 @@ function toRequest(raw, agents, now, resolveArea) {
   const recordedReview = raw.progress ?? null;
   const reviewCounts = !!recordedReview && reviewIsNewerThanLifecycle(recordedReview, raw.lifecycle);
   const review = reviewCounts || recordedReview && recordedReview.percent < 100 ? recordedReview : null;
+  const currentOwnerMove = reviewCounts && recordedReview.ownerMove && Date.parse(recordedReview.reviewedThrough ?? "") >= updatedAt ? recordedReview.ownerMove : null;
   const statusItems = raw.items.length ? raw.items : [{ kind: "prompt", status: "", lastUpdateEpoch: updatedAt }];
-  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null }, now);
+  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!currentOwnerMove }, now);
   const shippedAt = review?.state === "shipped" && review.shippedAt ? Date.parse(review.shippedAt) : NaN;
   const completedEpoch = raw.completedAtEpoch ?? (Number.isFinite(shippedAt) ? shippedAt : null);
   const { state, stage, who } = presentStatus(status, now - updatedAt <= STALE_AFTER_MS);
-  const recordedNext = copyReady && cleanText(copy.next, 240) || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140) || null;
+  const recordedNext = currentOwnerMove && (status === "needs-you" || status === "needs-review") && cleanText(currentOwnerMove.what, 200) || copyReady && cleanText(copy.next, 240) || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140) || null;
   const missingNext = raw.items.length || raw.activity.length || recordedReview ? "not-recorded" : "no-agent-work";
   const agentId = agents.some((agent) => agent.id === raw.agentIds[0]) ? raw.agentIds[0] : UNRECORDED_AGENT.id;
   const started = raw.startedAtEpoch;
@@ -5332,6 +5579,8 @@ function toRequest(raw, agents, now, resolveArea) {
     ...nextRepeatsPrompt ? { nextRepeatsPrompt } : {},
     stageNote: copy?.stage?.trim() || void 0,
     ...focusAreaId ? { focusAreaId } : {},
+    // The worker serves it only while it holds in the area the request is in (my-focus.mjs subFocusPlacementFor).
+    ...focusAreaId && raw.subFocusId ? { subFocusId: raw.subFocusId } : {},
     canMoveFocus: !!raw.anchorConversationKey,
     askedBy: raw.requestedBy ?? SOLO_REQUESTER,
     agentId,
@@ -5361,7 +5610,7 @@ function toRequest(raw, agents, now, resolveArea) {
     // No agent activity yet: the card shows the human's own asks instead.
     terminal: raw.activity.length ? raw.activity.slice(0, 4).reverse().map((activity) => cleanText(`${activity.kind} ${activity.title}${activity.detail ? `: ${activity.detail}` : ""}`, 160)).filter(Boolean) : [raw.original, ...raw.scopeUpdates].slice(-4).map((prompt) => cleanText(`ask ${prompt.text}`, 160)).filter(Boolean),
     activityWord: copyReady ? "Working" : "Translating",
-    // A title or name that is not recorded is null, which the drawer words (never English text as data).
+    // A title or name that is not recorded is null, which the request page words (never English text as data).
     workstreams: raw.workstreams.map((stream) => ({
       title: cleanText(copy?.workstreams?.find((entry) => entry.id === stream.id)?.title, 115) || null,
       tasks: stream.items.filter((item) => item.kind === "work-state").map((item) => ({ name: cleanText(item.title, 160) || null, done: ["done", "completed"].includes(item.status) }))
@@ -5373,6 +5622,11 @@ function toRequest(raw, agents, now, resolveArea) {
       atIso: isoOf(activity.atEpoch),
       ...activity.media ? { media: activity.media } : {}
     })).filter((record2) => record2.text),
+    // Read before records with no words are left out above: the worker lists them newest first (activityFor), so this is
+    // the latest update's own conversation, never an older record's.
+    ...recordedConversation(raw.activity[0]?.conversationKey),
+    // As many records as the worker keeps for one request: older ones may have been left out, so none is a total.
+    ...raw.activity.length >= REQUEST_RECORD_LIMIT ? { recordsAtLimit: true } : {},
     conversations: raw.conversationKeys.map((key) => {
       const [, platform, sessionId] = parseRecordKey(key);
       const session = agents.find((agent) => agent.platformSource === platform && agent.contentSessionId === sessionId && agent.sessionTitle);
@@ -5386,7 +5640,7 @@ function toRequest(raw, agents, now, resolveArea) {
         conversationSessionId: sessionId
       };
     }),
-    prompts: [raw.original, ...raw.scopeUpdates].map((prompt) => ({ at: prompt.atEpoch ? formatPromptStamp(prompt.atEpoch) : TIME_NOT_RECORDED, quote: cleanText(prompt.text, 400) })).filter((prompt) => prompt.quote),
+    prompts: [raw.original, ...raw.scopeUpdates].map((prompt) => ({ at: prompt.atEpoch ? formatPromptStamp(prompt.atEpoch) : TIME_NOT_RECORDED, quote: promptQuote(prompt.text) })).filter((prompt) => prompt.quote),
     workProduct: mapWorkProduct(raw.workProduct),
     ...raw.media ? { media: raw.media } : {},
     followUps: [],
@@ -5662,6 +5916,8 @@ function compactRequest(request, raw) {
     workstreams: _workstreams,
     granular: _granular,
     conversations: _conversations,
+    latestRecordConversation: _latestRecordConversation,
+    recordsAtLimit: _recordsAtLimit,
     prompts: _prompts,
     story: _story,
     evidence: _evidence,
@@ -25843,6 +26099,7 @@ function isReviewStackValue(kind, key, value, deleted = false) {
 }
 
 // src/services/work-view/shared-projection.mjs
+init_progress_states();
 var TABLES = { observation: "observations", summary: "session_summaries", prompt: "user_prompts", "work-state": "work_state_entries" };
 var SOURCE_KINDS = { "user-prompt": "prompt", "session-summary-request": "summary", "session-summary": "summary", "session-initial-request": "session", "work-state": "work-state", observation: "observation" };
 var values = (shared) => [...shared?.records?.values?.() ?? []];
@@ -25930,7 +26187,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (kind === "ignored") return string4(value, 48e3);
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
-  if (kind === "progress") return value.groupId === key && ["shipped", "in-progress", "stalled", "abandoned", "unknown"].includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome);
+  if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
   if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
@@ -27018,6 +27275,7 @@ function renderCloudWorkView({ now, revision, documents = [], sessions = [], sha
       id: request.id,
       anchorConversationKey: request.anchorConversationKey,
       focusAreaId: request.focusAreaId,
+      subFocusId: request.subFocusId,
       contentFingerprint: request.contentFingerprint,
       reviewDescriptor: descriptor,
       readyForCheck: isReportedReadyForCheck(request, now),
@@ -27073,6 +27331,7 @@ init_my_focus();
 
 // src/shared/focus-change-version.ts
 var areaId = (area) => "id" in area ? area.id : area.focusAreaId;
+var subFocusId = (subFocus) => "id" in subFocus ? subFocus.id : subFocus.subFocusId;
 function focusChangeVersion(change, areas, requests) {
   if (change.action === "reorder") {
     const kept = areas.filter((area2) => area2.status === "kept" && !area2.mergedInto).map((area2) => [areaId(area2), area2.ownerRank, area2.priorityRank]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
@@ -27081,6 +27340,17 @@ function focusChangeVersion(change, areas, requests) {
   if (change.action === "move-request") {
     const request = requests.find((request2) => request2.id === change.requestId);
     return request ? JSON.stringify([request.id, request.focusAreaId ?? null]) : null;
+  }
+  if (change.action === "move-to-sub-focus") {
+    const request = requests.find((request2) => request2.id === change.requestId);
+    return request ? JSON.stringify([request.id, request.focusAreaId ?? null, request.subFocusId ?? null]) : null;
+  }
+  if (change.action === "rename-sub-focus" || change.action === "merge-sub-focus") {
+    for (const area2 of areas) {
+      const subFocus = area2.subFocuses?.find((entry) => subFocusId(entry) === change.subFocusId);
+      if (subFocus) return JSON.stringify([subFocusId(subFocus), subFocus.name, areaId(area2)]);
+    }
+    return null;
   }
   const area = areas.find((area2) => areaId(area2) === change.focusAreaId);
   return area ? JSON.stringify([
@@ -27097,6 +27367,7 @@ function focusChangeVersion(change, areas, requests) {
 }
 
 // src/services/work-view/cloud-renderer.ts
+init_my_rules();
 init_request_groups();
 
 // src/services/work-view/review-stack.ts
@@ -27554,5 +27825,7 @@ export {
   reviewStackPage,
   reviewStackWinners,
   ruleRowFields,
-  sharedSuggestionDescriptor
+  sharedSuggestionDescriptor,
+  subFocusPlacementRowFields,
+  subFocusRowFields
 };
