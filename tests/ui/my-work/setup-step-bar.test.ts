@@ -431,7 +431,7 @@ describe('setup tool marks', () => {
     ['openclaw', 'OpenClaw'], ['windsurf', 'Windsurf'], ['t3code', 'T3 Code'], ['kimi', 'Kimi Code'], ['devin', 'Devin CLI / Desktop'],
     ['cursor', 'Cursor'], ['grok-bot', 'Grok Bot'], ['copilot-cli', 'Copilot CLI'], ['copilot-vscode', 'Copilot in VS Code'], ['omp', 'OMP'], ['hermes', 'Hermes Agent'], ['pi', 'Pi'],
     ['dsh', 'DeepSeek Harness'], ['goose', 'Goose'], ['roo-code', 'Roo Code'], ['warp', 'Warp'], ['zed', 'Zed'],
-    ['zcode', 'ZCode'], ['muse-code', 'Muse Code'],
+    ['zcode', 'ZCode'], ['mcode', 'MiniMax Code'], ['muse-code', 'Muse Code'],
   ];
   const SAME_TOOL = [['codex', 'codex-cli'], ['antigravity', 'antigravity-cli']];
   const mark = (id: string, name: string) => app.renderMark(id, name).replace(/data:[^"]+/, (uri: string) => `image:${uri.length}:${uri.slice(-24)}`);
@@ -545,10 +545,37 @@ describe('setup import Stop (E9)', () => {
   });
 
   it('words a failed run as a failure, not as the person\'s own Stop', () => {
-    const failed = panel(app.renderHistoryPanel({ ...running, state: 'failed', error: 'cmem.ai refused the import (HTTP 503).' }));
+    const failed = panel(app.renderHistoryPanel({ ...running, state: 'failed', error: 'cmem.ai refused the import (HTTP 503).', errorStatus: 503 }));
     expect(failed).toContain('The import couldn’t finish.');
+    expect(failed).toContain('Try adding your saved memories again. Your account keeps each memory once.');
+    expect(failed).not.toContain('https://cmem.ai/account');
     expect(failed).toContain('role="alert"');
     expect(failed).not.toMatch(/stop/i);
+  });
+
+  it('shows a 402/403 plan refusal with the server message and account link instead of retry advice', () => {
+    const expired = panel(app.renderHistoryPanel({
+      ...running,
+      state: 'failed',
+      error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).',
+      errorStatus: 402,
+      errorMessage: 'Your CMEM Pro subscription has ended.',
+    }));
+    expect(expired).toContain('The import couldn’t finish.');
+    expect(expired).toContain('Your CMEM account’s plan doesn’t include importing saved memories: Your CMEM Pro subscription has ended.');
+    expect(expired).toContain('href="https://cmem.ai/account"');
+    expect(expired).toContain('Open CMEM account');
+    expect(expired).not.toContain('Try adding your saved memories again');
+
+    const forbidden = panel(app.renderHistoryPanel({
+      ...running,
+      state: 'failed',
+      error: 'cmem.ai refused the import (HTTP 403).',
+      errorStatus: 403,
+    }));
+    expect(forbidden).toContain('Your CMEM account’s plan doesn’t include importing saved memories.');
+    expect(forbidden).toContain('href="https://cmem.ai/account"');
+    expect(forbidden).not.toContain('Try adding your saved memories again');
   });
 
   it('words every run state the page can show, from the one definition', () => {

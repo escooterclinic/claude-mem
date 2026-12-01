@@ -771,7 +771,7 @@ function readSettings(dataDir) {
   }
 }
 function hasLegacyWindowsWorkerPort(dataDir) {
-  return readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT === LEGACY_WINDOWS_WORKER_PORT;
+  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
 }
 function hasLegacyWindowsServerPort(dataDir) {
   const settings = readSettings(dataDir);
@@ -1042,6 +1042,8 @@ var init_SettingsDefaultsManager = __esm({
         // OpenAI-compatible base URL, e.g. https://integrate.api.nvidia.com/v1. Overrides the preset's base URL when set.
         CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
         // Model id passed verbatim. Empty = the preset's default model.
+        CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: "",
+        // Override of the implicit default chain (last served, then preset.defaultModel): empty keeps it, 'none' removes both, any other id replaces both.
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: "false",
         // opt-in: use the model selected in the host session
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: "false",
@@ -1246,6 +1248,10 @@ var init_SettingsDefaultsManager = __esm({
         // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: "true",
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+        CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
+        // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
+        CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: "",
+        // Optional streaming reply-character cap (text_delta) for Claude condense calls; empty = uncapped (#6503)
         CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS: "90000",
         // Streamed request idle window (streamed-chat-completion.ts): silence that ends a stream. Self-hosted backends queue behind a load balancer, and the queue wait reads as idle (#4737) — raise it there. Literal because shared cannot import from the worker; a drift test pins it to the shipped constant
         CLAUDE_MEM_WORKER_HEARTBEAT_STALE_MS: "120000",
@@ -2763,7 +2769,9 @@ var init_work_product = __esm({
     MAX_TITLE = 140;
     short = (value) => {
       const text6 = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-      return text6 ? text6.length > MAX_TITLE ? `${text6.slice(0, MAX_TITLE - 1).trimEnd()}…` : text6 : null;
+      if (!text6) return null;
+      const codePoints = [...text6];
+      return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}…` : text6;
     };
     GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);

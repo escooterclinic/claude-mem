@@ -18,6 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { buildWorkerUrl, getWorkerPort, getWorkerHost, fetchWithTimeout, isWorkerScriptOutsideRoot, workerHttpRequest, resolvePluginRoot, resolveWorkerScriptPath } from '../shared/worker-utils.js';
 import { InvalidWorkerUrlError, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
+import { InvalidWorkerPortError } from '../shared/install-port.js';
 import { getCurrentWorkerPid, verifyRestartedWorker } from './restart-verify.js';
 import { runShutdownSequence, WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS, type WorkerShutdownReason } from './worker-shutdown.js';
 import { DATA_DIR, DB_PATH, USER_SETTINGS_PATH, ensurePrivateDir, paths } from '../shared/paths.js';
@@ -158,6 +159,9 @@ import {
 import {
   handleZCodeCommand
 } from './integrations/ZCodeHooksInstaller.js';
+import {
+  handleMCodeCommand
+} from './integrations/MCodeHooksInstaller.js';
 import {
   handleMuseCodeCommand
 } from './integrations/MuseCodeHooksInstaller.js';
@@ -1881,7 +1885,7 @@ function printWorkerAliasHelp(): never {
 function printWorkerServiceUsage(): void {
   console.error('Usage: worker-service <command>');
   console.error('Commands: start, stop, restart, status, hook <platform> <event>, worker <command>, server <command>,');
-  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, muse-code, antigravity-cli,');
+  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, mcode, muse-code, antigravity-cli,');
   console.error('  --daemon, --version, --help');
 }
 
@@ -2065,6 +2069,17 @@ export async function main() {
     console.log(packageVersion);
     return;
   }
+  // Historical imports are local, operator-initiated commands. A preview never opens the worker DB.
+  if (command === 'import-chats') {
+    const { runHistoricalChatImport } = await import('./history-import/cli.js');
+    try {
+      await runHistoricalChatImport(commandArgs);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Chat import failed.');
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (command === 'messages') {
     const { runMessagesCommand } = await import('../cli/messages-command.js');
     process.exitCode = runMessagesCommand(commandArgs);
@@ -2104,8 +2119,6 @@ export async function main() {
     restoreHookOriginalCwd();
   }
 
-  const port = getWorkerPort();
-
   function exitWithStatus(status: 'ready' | 'error', message?: string): never {
     // Keep the `start` + CLAUDE_MEM_CODEX_HOOK=1 compatibility path valid for
     // legacy or custom integrations.
@@ -2114,6 +2127,22 @@ export async function main() {
       : buildStatusOutput(status, message);
     console.log(JSON.stringify(output));
     process.exit(0);
+  }
+
+  // An invalid CLAUDE_MEM_WORKER_PORT stops the commands that bind or reach the
+  // port, and is never replaced by another port. Commands that don't use it run.
+  function workerPortOr(report: (message: string) => never): number {
+    try {
+      return getWorkerPort();
+    } catch (error: unknown) {
+      if (!(error instanceof InvalidWorkerPortError)) throw error;
+      return report(error.message);
+    }
+  }
+
+  function printAndExit(message: string): never {
+    console.error(message);
+    process.exit(1);
   }
 
   function explicitWorkerUrlOrExit(): string {
@@ -2144,6 +2173,7 @@ export async function main() {
       if (resolveRuntimeContext().runtime === 'server') {
         exitWithStatus('ready');
       }
+      const port = workerPortOr(message => exitWithStatus('error', message));
       const result = await ensureWorkerStarted(port);
       if (result === 'dead') {
         // Worker-spawner records the detailed boot failure for diagnostics.
@@ -2164,6 +2194,7 @@ export async function main() {
       // Capture the dying worker's pid BEFORE shutdown so the PID-file
       // cleanup below can prove it deletes THAT worker's file (or a dead
       // pid's leftover) — never a live successor's (Phase 5).
+      const port = workerPortOr(printAndExit);
       const stoppedPid = await getCurrentWorkerPid(port, 2000);
       await httpShutdown(port);
       const freed = await waitForPortFree(port, getPlatformTimeout(15000));
@@ -2184,6 +2215,7 @@ export async function main() {
         console.error(`CLAUDE_MEM_WORKER_URL is set, so the worker runs at ${remoteWorkerUrl}. Restart it from whatever manages it.`);
         process.exit(1);
       }
+      const port = workerPortOr(printAndExit);
       logger.info('SYSTEM', 'Restarting worker');
       // Capture the old worker's pid BEFORE shutdown so we can later prove
       // the worker answering health checks is a NEW process, not the corpse.
@@ -2302,7 +2334,7 @@ export async function main() {
       if (health && typeof health.pid === 'number') {
         console.log('Worker is running');
         console.log(`  PID: ${health.pid}`);
-        console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${port}`);
+        console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${workerPortOr(printAndExit)}`);
         if (typeof health.version === 'string') {
           console.log(`  Version: ${health.version}`);
         }
@@ -2337,6 +2369,7 @@ export async function main() {
         console.log(`Worker is not reachable at ${explicitWorkerUrl}`);
         process.exit(0);
       }
+      const port = workerPortOr(printAndExit);
       if (await isPortInUse(port)) {
         // Something owns the port but cannot answer /api/health — a wedged
         // worker mid-boot/mid-death, or a foreign process. Say so instead of
@@ -2355,7 +2388,7 @@ export async function main() {
       // it the supervisor, which runs the installer (auto-update-launch.ts).
       // The flags are parsed there; the exit code tells the worker whether the
       // hop started the supervisor.
-      process.exit(await runAutoUpdateApplyCli(commandArgs, { scriptPath: __filename, port }));
+      process.exit(await runAutoUpdateApplyCli(commandArgs, { scriptPath: __filename, port: workerPortOr(printAndExit) }));
       break;
     }
 
@@ -2456,6 +2489,13 @@ export async function main() {
       const zcodeSubcommand = process.argv[3];
       const zcodeResult = await handleZCodeCommand(zcodeSubcommand, process.argv.slice(4));
       process.exit(zcodeResult);
+      break;
+    }
+
+    case 'mcode': {
+      const mcodeSubcommand = process.argv[3];
+      const mcodeResult = await handleMCodeCommand(mcodeSubcommand, process.argv.slice(4));
+      process.exit(mcodeResult);
       break;
     }
 
@@ -2611,6 +2651,13 @@ export async function main() {
       // whatever cwd this daemon was launched with (#3706; EPERM on
       // cross-spawn's chdir-back from an ACL-locked cwd).
       pinDaemonWorkingDirectory();
+
+      // A port typo is a boot failure: binding the default port instead would
+      // start a worker that no client configured with this setting can reach.
+      const port = workerPortOr(message => {
+        logger.failure('SYSTEM', 'Invalid worker port — fix CLAUDE_MEM_WORKER_PORT', { error: message });
+        process.exit(WORKER_BOOT_FAILED_EXIT_CODE);
+      });
 
       // A host and port the system refuses to bind (EACCES / EADDRNOTAVAIL)
       // is a boot failure, never a duplicate: no other worker holds the port

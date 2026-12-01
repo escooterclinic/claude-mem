@@ -51,6 +51,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'claude-mem messages acknowledge <message-id>')}   Record a local acknowledgment for a dispatched message
 
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
+  ${styleText('cyan', 'npx claude-mem sync setup')}           Connect your existing Cloud Sync account and import this workspace's last 30 days of prompts
   ${styleText('cyan', 'npx claude-mem start')}                Start worker service
   ${styleText('cyan', 'npx claude-mem stop')}                 Stop worker service
   ${styleText('cyan', 'npx claude-mem restart')}              Restart worker service
@@ -71,6 +72,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem project merge <from> <into> [--dry-run]')}    Fold one project's memory into another (non-destructive, syncs)
   ${styleText('cyan', 'npx claude-mem backup run|status|list')}   Manage local DB snapshots
   ${styleText('cyan', 'npx claude-mem restore <file>')}       Restore the DB from a snapshot
+  ${styleText('cyan', 'npx claude-mem import chats --workspace | <file or folder> [--apply]')}    Preview or replay the last 30 days of chat history into dated observations
   ${styleText('cyan', 'npx claude-mem import --from mem0 --source-account <label> --user <id> --project <name>')}   Import Mem0 memories (MEM0_API_KEY)
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
   ${styleText('cyan', 'npx claude-mem transcript watch')}     Start transcript watcher
@@ -86,6 +88,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
   ${styleText('cyan', 'npx claude-mem devin install|status|uninstall')}   Manage Devin CLI / Devin Desktop hooks + MCP
   ${styleText('cyan', 'npx claude-mem zcode install|status|uninstall')}   Manage ZCode hooks + MCP
+  ${styleText('cyan', 'npx claude-mem mcode install|status|uninstall')}   Manage MiniMax Code hooks + MCP
   ${styleText('cyan', 'npx claude-mem muse-code install|status|uninstall')}   Manage Muse Code hooks + MCP
   ${styleText('cyan', 'npx claude-mem t3code status|uninstall [--settings <path>]')}   Inspect or disable T3 Code provider plugins
   ${styleText('cyan', 'npx claude-mem pi install|status|uninstall')}   Manage the native Pi extension
@@ -106,7 +109,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
   windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, antigravity, goose,
-  roo-code, warp, zed, zcode, muse-code
+  roo-code, warp, zed, zcode, mcode, muse-code
 `);
 }
 
@@ -184,7 +187,7 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
   'adopt', 'cleanup',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'muse-code', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'mcode', 'muse-code', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
@@ -200,7 +203,17 @@ async function main(): Promise<void> {
       process.exitCode = runMessagesCommand(args.slice(1));
       break;
     }
+    case 'sync': {
+      const { runSyncCommand } = await import('./commands/sync-setup.js');
+      process.exitCode = await runSyncCommand(args.slice(1));
+      break;
+    }
     case 'import': {
+      if (args[1] === 'chats') {
+        const { runHistoricalChatImportCommand } = await import('./commands/runtime.js');
+        runHistoricalChatImportCommand(args.slice(2));
+        break;
+      }
       const { runImportCommand } = await import('./commands/import-memory.js');
       await runImportCommand(args.slice(1));
       break;
@@ -367,6 +380,10 @@ async function main(): Promise<void> {
     case 'zcode': {
       const { handleZCodeCommand } = await import('../services/integrations/ZCodeHooksInstaller.js');
       process.exit(await handleZCodeCommand(args[1]?.toLowerCase(), args.slice(2)));
+    }
+    case 'mcode': {
+      const { handleMCodeCommand } = await import('../services/integrations/MCodeHooksInstaller.js');
+      process.exit(await handleMCodeCommand(args[1]?.toLowerCase(), args.slice(2)));
     }
     case 'muse-code': {
       const { handleMuseCodeCommand } = await import('../services/integrations/MuseCodeHooksInstaller.js');

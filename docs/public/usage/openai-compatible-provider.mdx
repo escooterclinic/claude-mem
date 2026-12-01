@@ -119,6 +119,7 @@ endpoint or model you pinned yourself.
 | `aigrow` | `https://aigrow.gg/v1` | yes |
 | `straitly` | `https://api.straitly.ai/v1` | yes |
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
+| `llmtr` | `https://llmtr.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -188,8 +189,9 @@ work.
 | `CLAUDE_MEM_OPENAI_COMPAT_PRESET` | `''` (= `custom`) | Named endpoint preset from the table above. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` | preset's | OpenAI-compatible base URL. `/chat/completions` is appended if absent. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL` | preset's | Explicit model id; takes precedence over a host-configured model |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, so the observer endpoint must serve the model the host session uses. When the endpoint answers 404 for an id, the observer logs one warning, stops using that id and goes back to the configured model; restart the worker once the endpoint serves it. |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint: when the endpoint answers 404 for it, the observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL` | empty | Overrides the whole implicit default chain (last-served model, then the preset default). Empty keeps the existing chain unchanged; `none` removes both; any other id replaces both and is passed verbatim. An explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` still wins. Settings file, environment or viewer |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, so the observer endpoint must serve the model the host session uses. When the endpoint answers a model-specific 404, or a 400 or 422 carrying a structured model-not-found refusal for that id, the observer logs one warning, stops using that id and goes back to the configured model; restart the worker once the endpoint serves it. |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint: when the endpoint answers a model-specific 404, or a 400 or 422 carrying a structured model-not-found refusal, for it, the observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); see [Observation batching](#observation-batching) |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
@@ -671,6 +673,31 @@ reasonably necessary on servers in Hong Kong, and deletes it on request.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "teamorouter",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your TeamoRouter key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "glm-5.3-flash"
+}
+```
+
+## LLMTR
+
+[LLMTR](https://llmtr.com) is a prepaid OpenAI-compatible gateway for Qwen,
+GLM, MiniMax, Claude, GPT and other models behind one key, at
+`https://llmtr.com/v1`. Model ids carry a vendor prefix, such as
+`qwen/qwen3.8-flash` (the preset's default) or `qwen/qwen3.8-max`, and are
+passed verbatim. `GET https://llmtr.com/v1/models` lists every id and needs
+no key; keys come from the API keys page in the
+[LLMTR dashboard](https://llmtr.com/dashboard/keys). Setup notes are in
+[the LLMTR docs](https://llmtr.com/docs/en/).
+
+LLMTR's [privacy policy](https://llmtr.com/privacy) says prompt and response
+bodies are not permanently written to its usage and billing database. Some
+models run on LLMTR infrastructure in Türkiye; others are forwarded to
+third-party providers, as the [terms](https://llmtr.com/terms) describe.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "llmtr",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your LLMTR key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen/qwen3.8-flash"
 }
 ```
 

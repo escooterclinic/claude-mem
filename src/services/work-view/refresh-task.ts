@@ -847,6 +847,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         let rejectedReviews: Array<{ groupId?: string }> = [];
         /** Why a review that was given could not be saved, by group, from either ask. */
         const rejections = new Map<string, string>();
+        /** The first refused review, by group, so a retry that leaves the group out can still save it trimmed. */
+        const firstRefused = new Map<string, { groupId?: string }>();
         for (let attempt = 0; attempt < 2 && shows.length; attempt++) {
           const retryGroupIds = new Set(shows.map(show => show.groupId));
           let text: string;
@@ -873,6 +875,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           rejectedReviews = [];
           const recorded = new Set<string>();
           for (const review of reviews) {
+            if (attempt > 0) firstRefused.delete(String(review.groupId));
             try {
               // Keep the first pass strict so the model can correct an oversized answer itself. If that same group
               // still exceeds a review cap on its one retry, bound generated fields and save the partial review.
@@ -884,6 +887,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             catch (error) {
               const why = error instanceof Error ? error.message : String(error);
               rejectedReviews.push(review); refusals.push(`${review.groupId}: ${why}`); rejections.set(String(review.groupId), why);
+              if (attempt === 0) firstRefused.set(String(review.groupId), review);
             }
           }
           shows = shows.filter(show => !recorded.has(show.groupId));
@@ -892,6 +896,21 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             const earlier = rejections.get(show.groupId);
             refusals.push(earlier ? `${show.groupId}: no review was given on the retry; the first one was not saved: ${earlier}` : `${show.groupId}: no review was given.`);
           }
+        }
+        // A group refused once and then left out of the retry: save its first review with the retry's trimming, the
+        // same as if the model had sent it again unchanged (#6568). A review the trimming can't fix (a refused value,
+        // missing required text) or that can't be written still fails below.
+        for (const show of [...shows]) {
+          const first = firstRefused.get(show.groupId);
+          if (!first) continue;
+          try {
+            const saved = cli(['record-progress'], first, { coerceProgress: true });
+            for (const field of saved?.coercedFields ?? []) coercedReviewFields.add(`${show.groupId}:${field}`);
+            for (const label of saved?.droppedPreferences ?? []) droppedPreferences.add(`${show.groupId}:${label}`);
+            reviewed++; rejections.delete(show.groupId);
+            shows = shows.filter(other => other.groupId !== show.groupId);
+            refusals = refusals.filter(line => !line.startsWith(`${show.groupId}:`));
+          } catch { /* Keeps its first reason; the batch fails below as before. */ }
         }
         if (!shows.length) return;
         if (rejectedReviews.length || shows.some(show => rejections.has(show.groupId))) throw refused(new Error(`reviews: ${refusals.join('; ').slice(0, 500)}`));
@@ -915,7 +934,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), batches.length) }, lane));
       const failed = outcomes.filter(outcome => outcome.status === 'rejected');
       if (failed.length) throw (failed[0] as PromiseRejectedResult).reason;
-      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} oversized fields trimmed after retry`] : []),
+      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} fields trimmed or dropped after retry`] : []),
         ...(droppedPreferences.size ? [`${droppedPreferences.size} preferences without a quote or text dropped after retry`] : []),
         ...(groupsLeftWithoutReview ? [`${groupsLeftWithoutReview} left without a review until the next refresh`] : [])];
       if (reviewed || groupsLeftWithoutReview) done.push(`${reviewed} requests reviewed${reviewNotes.length ? ` (${reviewNotes.join(', ')})` : ''}`);
@@ -1166,7 +1185,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         };
         let previous: { narrative: string; preferences: any[] } | null = null;
         let remaining = storyInput.reviews as any[];
-        let parts = 0, storyPreferencesTrimmed = 0;
+        let parts = 0, storyPreferencesTrimmed = 0, storyPreferencesDropped = 0;
         while (remaining.length) {
           const batch = packStoryBatch(remaining, previous);
           remaining = remaining.slice(batch.length);
@@ -1176,16 +1195,19 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           questionBudget = { bytes: OWNER_GOALS_QUESTION_BYTES, refusal: 'This story question exceeds the input budget, including its refused answer. Nothing was recorded; no review was skipped.' };
           try {
             await step('story', storyQuestion(input), async (answer, retry) => {
-              const trimmed = new Set<string>();
-              if (retry) answer = trimStoryPreferences(answer, trimmed);
+              const trimmed = new Set<string>(), dropped = new Set<string>();
+              if (retry) answer = trimStoryPreferences(answer, trimmed, dropped);
               const saved = last ? cli(['record-story'], answer, { now: storyReadAt }) : (previous = validateStory(answer));
               storyPreferencesTrimmed += trimmed.size;
+              storyPreferencesDropped += dropped.size;
               return saved;
             });
           } finally { questionBudget = null; }
           parts++;
         }
-        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyPreferencesTrimmed ? ` (${storyPreferencesTrimmed} story preferences trimmed after retry)` : ''}`);
+        const storyNotes = [...(storyPreferencesTrimmed ? [`${storyPreferencesTrimmed} story preferences trimmed after retry`] : []),
+          ...(storyPreferencesDropped ? [`${storyPreferencesDropped} weakest story preferences dropped after retry`] : [])];
+        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyNotes.length ? ` (${storyNotes.join(', ')})` : ''}`);
       }
       // Held so focus, sub focuses and the story still ran. When more than one failed, the run's error names each.
       const heldFailures = [namingError, focusError, subFocusError].filter(error => error != null);
