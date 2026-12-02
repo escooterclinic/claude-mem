@@ -1048,6 +1048,8 @@ var init_SettingsDefaultsManager = __esm({
         // opt-in: use the model selected in the host session
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: "false",
         // opt-in: read host configured model
+        // JSON provider id → { baseUrl, modelMap?, keyIndexes? }; file/env only; empty = off.
+        CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING: "",
         // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
@@ -1155,6 +1157,8 @@ var init_SettingsDefaultsManager = __esm({
         // Top-N most relevant observations to inject per prompt
         CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: "narrative",
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
+        CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
+        CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1221,6 +1225,8 @@ var init_SettingsDefaultsManager = __esm({
         // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Date-less semantic search only ranks matches from the last N days (#4770). 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
+        CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
+        // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
