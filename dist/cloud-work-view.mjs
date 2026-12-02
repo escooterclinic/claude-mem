@@ -988,6 +988,7 @@ var init_SettingsDefaultsManager = __esm({
         // transcripts have no total cap either. Images stay until their event is
         // deleted. Installs seeded with 'false' move once (CHANGED_SHIPPED_DEFAULTS).
         CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: "true",
+        CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: "false",
         // Stays off: sending images to the observer model is separate and paid.
         CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: "false",
         CLAUDE_MEM_CODEX_MODEL: "",
@@ -2137,10 +2138,10 @@ function validateMediaManifest(value) {
   const attachments = Array.from(record2.attachments, (value2) => {
     const ref = object(value2, ["id", "label", "inspection"], "invalid_manifest");
     const id = boundedString(ref.id, UUID_V4, 36, "invalid_manifest");
-    const label = boundedString(ref.label, LABEL, MEDIA_LIMITS.maxLabelChars, "invalid_manifest");
+    const label2 = boundedString(ref.label, LABEL, MEDIA_LIMITS.maxLabelChars, "invalid_manifest");
     if (ids.has(id) || ref.inspection !== "inspected" && ref.inspection !== "uninspected") throw new MediaError("invalid_manifest");
     ids.add(id);
-    return { id, label, inspection: ref.inspection };
+    return { id, label: label2, inspection: ref.inspection };
   });
   const result = { version: MEDIA_MANIFEST_VERSION, attachments };
   if (record2.overflow !== void 0) result.overflow = record2.overflow;
@@ -3736,7 +3737,7 @@ var init_work_state_reduce = __esm({
 // src/services/work-view/nav-words.mjs
 function navWordIn(name) {
   const words2 = ` ${String(name ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(" ")} `;
-  return NAV_LABELS.find((label) => words2.includes(` ${label} `)) ?? null;
+  return NAV_LABELS.find((label2) => words2.includes(` ${label2} `)) ?? null;
 }
 var NAV_LABELS;
 var init_nav_words = __esm({
@@ -4212,9 +4213,9 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
   const next = structuredClone(stored ?? emptyGroups());
   for (const [index, decision] of decisions.groups.entries()) {
-    const label = `groups[${index}]`;
-    if (typeof decision.title !== "string" || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label}.title must be 1–120 characters.`);
-    if (!Array.isArray(decision.conversations) || !decision.conversations.length || !decision.conversations.every(isConversationKey)) throw new TypeError(`${label}.conversations must list conversation keys, earliest first.`);
+    const label2 = `groups[${index}]`;
+    if (typeof decision.title !== "string" || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label2}.title must be 1–120 characters.`);
+    if (!Array.isArray(decision.conversations) || !decision.conversations.length || !decision.conversations.every(isConversationKey)) throw new TypeError(`${label2}.conversations must list conversation keys, earliest first.`);
     const links = decision.links ?? [];
     const members3 = new Set(decision.conversations);
     const parent = new Map(decision.conversations.map((key) => [key, key]));
@@ -4223,16 +4224,16 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
       return key;
     };
     for (const link of links) {
-      if (!LINK_KINDS.includes(link.kind)) throw new TypeError(`${label} has unknown link kind ${link.kind}.`);
-      if (typeof link.evidence !== "string" || !link.evidence.trim()) throw new TypeError(`${label} has a link without evidence.`);
-      if (!Array.isArray(link.conversations) || link.conversations.length < 2 || !link.conversations.every((key) => members3.has(key))) throw new TypeError(`${label} has a link that must name 2+ of the group's own conversations.`);
+      if (!LINK_KINDS.includes(link.kind)) throw new TypeError(`${label2} has unknown link kind ${link.kind}.`);
+      if (typeof link.evidence !== "string" || !link.evidence.trim()) throw new TypeError(`${label2} has a link without evidence.`);
+      if (!Array.isArray(link.conversations) || link.conversations.length < 2 || !link.conversations.every((key) => members3.has(key))) throw new TypeError(`${label2} has a link that must name 2+ of the group's own conversations.`);
       for (const key of link.conversations.slice(1)) parent.set(find(key), find(link.conversations[0]));
     }
-    if (decision.conversations.length > 1 && !links.length) throw new TypeError(`${label} joins conversations without a recorded link.`);
+    if (decision.conversations.length > 1 && !links.length) throw new TypeError(`${label2} joins conversations without a recorded link.`);
     const unsupported = decision.conversations.filter((key) => find(key) !== find(decision.conversations[0]));
-    if (unsupported.length) throw new TypeError(`${label} joins ${unsupported.join(", ")} without evidence linking it to the anchor.`);
+    if (unsupported.length) throw new TypeError(`${label2} joins ${unsupported.join(", ")} without evidence linking it to the anchor.`);
     const id = groupIdFor(decision.conversations[0]);
-    if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label}.projectRoot must be a non-empty string when given.`);
+    if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label2}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
     const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
     const storedRoot = upgradedGroupRoot(
@@ -4248,7 +4249,7 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
       roots.set(root, [...roots.get(root) ?? [], key]);
     }
     if (typeof storedRoot === "string" && !rootWasUnknown && !roots.has(storedRoot)) roots.set(storedRoot, []);
-    if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label} joins conversations from different projects (${[...roots.keys()].map((root) => root || "no project").join(", ")}); a request stays inside one project root.`);
+    if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label2} joins conversations from different projects (${[...roots.keys()].map((root) => root || "no project").join(", ")}); a request stays inside one project root.`);
     const projectRootOfGroup = explicitRoot != null ? explicitRoot.trim() : roots.size ? [...roots.keys()][0] : storedRoot ?? null;
     for (const key of decision.conversations) {
       next.conversations[key] = id;
@@ -4274,12 +4275,12 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
   next.updatedAt = iso2(now);
   return next;
 }
-function boundedText(value, max, label, optional3 = false) {
+function boundedText(value, max, label2, optional3 = false) {
   if (optional3 && (value == null || value === "")) return "";
-  if (typeof value !== "string" || !value.trim()) throw new TypeError(`${label} must be 1–${max} characters.`);
+  if (typeof value !== "string" || !value.trim()) throw new TypeError(`${label2} must be 1–${max} characters.`);
   if (value.length > max) {
     const target = textTarget(max);
-    throw new TypeError(`${label} is ${value.length} characters; it must be 1–${max}. Bring it to about ${target} characters (cut at least ${value.length - target}).`);
+    throw new TypeError(`${label2} is ${value.length} characters; it must be 1–${max}. Bring it to about ${target} characters (cut at least ${value.length - target}).`);
   }
   return value.trim();
 }
@@ -4460,14 +4461,14 @@ function workStateItems(state) {
   });
 }
 function appliedLabel(item, labels, threshold = LABEL_THRESHOLD) {
-  const label = labels?.[item.labelKey];
-  if (!label) return { judgedStatus: null, nextField: null, resultField: null, label: null };
+  const label2 = labels?.[item.labelKey];
+  if (!label2) return { judgedStatus: null, nextField: null, resultField: null, label: null };
   const recorded = item.recordKind === "list" ? item.fields?.status == null || item.fields.status === "" ? "open" : item.fields.status : item.status;
   return {
-    judgedStatus: label.stateP >= threshold ? judgedStatusFor(recorded, label.state) : null,
-    nextField: label.nextField && label.nextP >= threshold ? label.nextField : null,
-    resultField: label.resultField && label.resultP >= threshold ? label.resultField : null,
-    label
+    judgedStatus: label2.stateP >= threshold ? judgedStatusFor(recorded, label2.state) : null,
+    nextField: label2.nextField && label2.nextP >= threshold ? label2.nextField : null,
+    resultField: label2.resultField && label2.resultP >= threshold ? label2.resultField : null,
+    label: label2
   };
 }
 function judgedStatusFor(recordedStatus, judgedState) {
@@ -4640,11 +4641,11 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     const platform = session?.platform_source ?? null;
     const id = session ? agentKey(platform, session.id, agentId) : JSON.stringify([owner ? "owner" : "unassigned", PROJECT_KEY(project), owner, agentId]);
     if (!groups.has(id)) {
-      const label = platformLabel(platform);
+      const label2 = platformLabel(platform);
       groups.set(id, {
         id,
         kind: session ? "session" : owner ? "recorded-owner" : "unassigned",
-        label: session ? label : owner ? compactText(owner, 70) : "Unassigned work",
+        label: session ? label2 : owner ? compactText(owner, 70) : "Unassigned work",
         platformSource: platform,
         agentId,
         agentType,
@@ -5343,6 +5344,14 @@ var STATUS = {
   unknown: { label: "Update recorded", rank: 4 },
   closed: { label: "Closed", rank: 6 }
 };
+function reviewIsNewerThanLifecycle(review, lifecycle) {
+  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true;
+  const reviewedAt = Date.parse(review.checkedAt ?? "");
+  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch;
+}
+function currentOwnerMove(review, updatedAt) {
+  return review?.ownerMove && Date.parse(review.reviewedThrough ?? "") >= updatedAt ? review.ownerMove : null;
+}
 var OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES = ["in-progress", "todo", "unknown", "quiet"];
 function normalizeRequestStatus({ items, lifecycle, checked, progressState, progressPercent, ownerMoveRecorded }, now) {
   let status = statusFor(items, now);
@@ -5542,11 +5551,6 @@ function storySteps(progress, now) {
     return { label: cleanText(milestone.text, 200), at: Number.isFinite(at) ? formatRecordTime(at, now) : null, ...Number.isFinite(at) ? { atIso: isoOf(at) } : {}, status: "complete" };
   }).filter((step) => step.label);
 }
-function reviewIsNewerThanLifecycle(review, lifecycle) {
-  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true;
-  const reviewedAt = Date.parse(review.checkedAt ?? "");
-  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch;
-}
 function toRequest(raw, agents, now, resolveArea) {
   const copy = raw.humanCopy;
   const copyReady = !!copy && ["current", "outdated"].includes(copy.state);
@@ -5555,13 +5559,13 @@ function toRequest(raw, agents, now, resolveArea) {
   const recordedReview = raw.progress ?? null;
   const reviewCounts = !!recordedReview && reviewIsNewerThanLifecycle(recordedReview, raw.lifecycle);
   const review = reviewCounts || recordedReview && recordedReview.percent < 100 ? recordedReview : null;
-  const currentOwnerMove = reviewCounts && recordedReview.ownerMove && Date.parse(recordedReview.reviewedThrough ?? "") >= updatedAt ? recordedReview.ownerMove : null;
+  const ownerMove = currentOwnerMove(reviewCounts ? recordedReview : null, updatedAt);
   const statusItems = raw.items.length ? raw.items : [{ kind: "prompt", status: "", lastUpdateEpoch: updatedAt }];
-  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!currentOwnerMove }, now);
+  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!ownerMove }, now);
   const shippedAt = review?.state === "shipped" && review.shippedAt ? Date.parse(review.shippedAt) : NaN;
   const completedEpoch = raw.completedAtEpoch ?? (Number.isFinite(shippedAt) ? shippedAt : null);
   const { state, stage, who } = presentStatus(status, now - updatedAt <= STALE_AFTER_MS);
-  const recordedNext = currentOwnerMove && (status === "needs-you" || status === "needs-review") && cleanText(currentOwnerMove.what, 200) || copyReady && cleanText(copy.next, 240) || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140) || null;
+  const recordedNext = ownerMove && (status === "needs-you" || status === "needs-review") && cleanText(ownerMove.what, 200) || copyReady && cleanText(copy.next, 240) || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140) || null;
   const missingNext = raw.items.length || raw.activity.length || recordedReview ? "not-recorded" : "no-agent-work";
   const agentId = agents.some((agent) => agent.id === raw.agentIds[0]) ? raw.agentIds[0] : UNRECORDED_AGENT.id;
   const started = raw.startedAtEpoch;
@@ -6162,11 +6166,11 @@ function humanCopyFingerprint(input2) {
   };
   return createHash9("sha256").update(JSON.stringify(meaningful2)).digest("hex");
 }
-function exactKeys(object4, keys, label) {
-  if (!object4 || typeof object4 !== "object" || Array.isArray(object4) || Object.keys(object4).length !== keys.length || keys.some((key) => !Object.hasOwn(object4, key))) throw new TypeError(`${label} has an invalid shape.`);
+function exactKeys(object4, keys, label2) {
+  if (!object4 || typeof object4 !== "object" || Array.isArray(object4) || Object.keys(object4).length !== keys.length || keys.some((key) => !Object.hasOwn(object4, key))) throw new TypeError(`${label2} has an invalid shape.`);
 }
-function copyText(value, limit, label, empty = false) {
-  if (typeof value !== "string" || !empty && !value.trim() || value.length > limit) throw new TypeError(`${label} must be ${empty ? "0" : "1"}–${limit} characters.`);
+function copyText(value, limit, label2, empty = false) {
+  if (typeof value !== "string" || !empty && !value.trim() || value.length > limit) throw new TypeError(`${label2} must be ${empty ? "0" : "1"}–${limit} characters.`);
   return value.trim();
 }
 function validateHumanCopy(output2, input2) {
@@ -19463,9 +19467,9 @@ function codePointLengthVar(doc, ctx, accessor, inDoubt) {
   doc.write(`const ${v} = typeof ${accessor} === "string" && ${inDoubt} ? ${cpLen}(${accessor}) : ${accessor}.length;`);
   return v;
 }
-function numericOperand(value, label) {
+function numericOperand(value, label2) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ZodCompileUnsupportedError(`${label} bound of type ${typeof value}`);
+    throw new ZodCompileUnsupportedError(`${label2} bound of type ${typeof value}`);
   }
   return `${value}`;
 }
@@ -25978,10 +25982,10 @@ var asset = external_exports.string().regex(cardIdPattern, "Choose a card from y
 var safeInt = external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 var time3 = safeInt.max(864e13);
 var text5 = (max) => external_exports.string().trim().min(1).max(max).refine((s) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(s), "Use readable text.");
-var words = (min, max, charLimit, label) => text5(charLimit).transform((s) => s.split(/\s+/u).join(" ")).refine((s) => s.split(" ").length >= min && s.split(" ").length <= max, label + " needs " + min + "–" + max + " words.");
+var words = (min, max, charLimit, label2) => text5(charLimit).transform((s) => s.split(/\s+/u).join(" ")).refine((s) => s.split(" ").length >= min && s.split(" ").length <= max, label2 + " needs " + min + "–" + max + " words.");
 var focus = text5(64).transform((s) => s.split(/\s+/u).join(" "));
 var focusKey = reviewStackFocusKey;
-var focusIdFor = (label) => "focus-" + hexDigest(focusKey(label));
+var focusIdFor = (label2) => "focus-" + hexDigest(focusKey(label2));
 var focusId = external_exports.string().regex(/^focus-[a-f0-9]{64}$/);
 var url2 = external_exports.string().trim().max(4096).refine((s) => {
   if (!s.startsWith("https://") || /[\s\x00-\x1f\x7f\\]/u.test(s)) return false;
@@ -26718,6 +26722,153 @@ function entrySummary(entry, source, validateValue) {
 // src/services/work-view/cloud-renderer-core.mjs
 init_shared_records();
 
+// src/services/work-view/automatic-review-cards.ts
+function label(value, limit) {
+  if (!value) return "";
+  const text6 = value.trim().replace(/\s+/g, " ");
+  if (!sharedProjectKey(text6) || /(?:^|[\s("'=])(?:~?\/\S|[a-z]:[\\/]|file:)/i.test(text6)) return "";
+  for (const url3 of text6.match(/https?:\/\/[^\s<>]+/gi) ?? []) if (!sharedPublishedUrl(url3)) return "";
+  return text6.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+}
+function localAsset(product) {
+  const ref = product.sourceRef;
+  if (product.available !== true || product.availability === "origin-only" || !ref || !Number.isSafeInteger(ref.id) || ref.id <= 0) return;
+  if (ref.kind === "deliverable" && product.deliverable && product.url) {
+    const prefix = `/api/deliverables/${ref.id}/`;
+    if (!product.url.startsWith(prefix)) return;
+    const encoded = product.url.slice(prefix.length);
+    try {
+      const name = decodeURIComponent(encoded);
+      if (name && name !== "." && name !== ".." && !/[\\/\x00-\x1f\x7f]/u.test(name) && encodeURIComponent(name) === encoded) return product.url;
+    } catch {
+    }
+  } else if (["observation", "work-state"].includes(ref.kind) && Number.isSafeInteger(ref.index) && ref.index >= 0) {
+    const href = `/api/work-view/file/${ref.kind}/${ref.id}/${ref.index}`;
+    if (href === product.fileUrl) return href;
+  }
+}
+var sourceToken = (id) => hexDigest(JSON.stringify(["review-request", id])).slice(0, 30);
+function projectedId(kind, id, key) {
+  return "weekly-" + (kind === "decision" ? "a1" : "a2") + sourceToken(id) + hexDigest(key).slice(0, 32);
+}
+function* projectedRequests(snapshot) {
+  const areas = new Map((snapshot.focusAreas ?? []).map((area) => [area.focusAreaId, area.name]));
+  for (const request of snapshot.humanRequests ?? []) {
+    const focus2 = label(areas.get(request.focusAreaId ?? ""), 64) || label(request.projects?.[0], 64) || "My Work";
+    const title = label(request.humanCopy?.title ?? (request.titleSource && request.titleSource !== "original-human-request" ? request.title : ""), 140);
+    const requestId = label(request.id, 2e3) === request.id ? request.id : void 0;
+    yield { request, focus: focus2, title, requestId };
+  }
+}
+function automaticReviewSources(snapshot) {
+  const sources = [];
+  for (const { requestId, title, focus: focus2 } of projectedRequests(snapshot)) {
+    if (requestId) sources.push({ id: requestId, title, focus: focus2 });
+  }
+  return sources;
+}
+function historyCardResolver(sources) {
+  const current = new Map(sources.map((source) => [sourceToken(source.id), source]));
+  return (id, at) => {
+    const parts2 = /^weekly-(a[12])([a-f0-9]{30})[a-f0-9]{32}$/.exec(id);
+    const source = parts2 && current.get(parts2[2]);
+    if (!source) return;
+    const decision = parts2[1] === "a1";
+    return {
+      id,
+      key: id,
+      historical: true,
+      requestId: source.id,
+      createdAt: at,
+      ...decision && { category: "decision" },
+      title: source.title || (decision ? "Decision" : "Deliverable"),
+      focus: source.focus,
+      focusId: focusIdFor(source.focus),
+      context: source.focus,
+      what: decision ? "This decision is no longer waiting for review." : "This link is no longer listed on the request."
+    };
+  };
+}
+function requestDecision(request, focus2, title, requestId) {
+  if (request.review?.checked) return;
+  const items = request.items ?? [];
+  const updated = request.updatedAtEpoch ?? items.reduce((latest, item) => Math.max(latest, item.lastUpdateEpoch || 0), 0);
+  const progress = request.progress && reviewIsNewerThanLifecycle(request.progress, request.lifecycle) ? request.progress : null;
+  if (progress?.state === "shipped" || progress?.state === "abandoned") return;
+  const move = currentOwnerMove(progress, updated);
+  const status = normalizeRequestStatus({
+    items,
+    lifecycle: request.lifecycle?.explicit ? { explicit: true, status: request.lifecycle.status ?? null, complete: request.lifecycle.complete } : null,
+    checked: false,
+    ownerMoveRecorded: !!move,
+    progressState: progress?.state,
+    // A fresh owner review, or an explicit work-state status, must still cover this version of the request.
+    progressPercent: Date.parse(progress?.reviewedThrough ?? "") >= updated ? progress?.percent : null
+  }, updated);
+  if (status !== "needs-you" && status !== "needs-review" && status !== "done") return;
+  const next = label(move?.what ?? items.find((item) => item.nextStep?.text)?.nextStep?.text, 360);
+  const what = next || (status === "needs-you" ? "This request is waiting for your input." : "Review the completed work for this request.");
+  const outputs = /* @__PURE__ */ new Set();
+  if (!next) for (const product of request.workProduct ?? []) {
+    if (["commit", "branch"].includes(product.kind.toLowerCase())) continue;
+    const identity2 = product.productId || sharedPublishedUrl(product.url);
+    if (identity2) outputs.add(identity2);
+  }
+  const key = "auto-decision:" + hexDigest(JSON.stringify([request.id, next || [status, [...outputs].sort()]]));
+  return {
+    key,
+    id: projectedId("decision", request.id, key),
+    ...requestId && { requestId },
+    category: "decision",
+    focus: focus2,
+    focusId: focusIdFor(focus2),
+    title: title || "Review request",
+    what,
+    context: label(progress?.summary, 360) || focus2,
+    createdAt: Math.max(0, Date.parse(move?.since ?? "") || updated)
+  };
+}
+function automaticReviewCards(snapshot, { localFiles = false } = {}) {
+  const cards = /* @__PURE__ */ new Map();
+  for (const { request, focus: focus2, title, requestId } of projectedRequests(snapshot)) {
+    const decision = requestDecision(request, focus2, title, requestId);
+    if (decision) cards.set(decision.id, decision);
+    for (const product of request.workProduct ?? []) {
+      if (["commit", "branch"].includes(product.kind.toLowerCase())) continue;
+      const file2 = /^local_[a-f0-9]{64}$/.test(product.productId ?? "");
+      const source = file2 ? null : sharedPublishedUrl(product.url);
+      if (!file2 && !source?.startsWith("https://")) continue;
+      if (product.available === false && product.availability !== "origin-only") continue;
+      const localSource = file2 && localFiles ? localAsset(product) : void 0;
+      const key = file2 ? "auto-file:" + product.productId : "auto-link:" + hexDigest(source);
+      const name = label(product.title, 140) || (source ? new URL(source).hostname : "File");
+      const kind = label(product.kind, 64) || "file";
+      const card = {
+        key,
+        id: file2 ? cardId(key) : projectedId("link", request.id, key),
+        focus: focus2,
+        focusId: focusIdFor(focus2),
+        ...requestId && { requestId },
+        title: name,
+        what: title || kind,
+        context: focus2,
+        createdAt: Number.isSafeInteger(product.atEpoch) && product.atEpoch > 0 ? product.atEpoch : 0,
+        ...source && { source },
+        ...localSource && { localSource }
+      };
+      const raster = /\.(?:png|jpe?g|webp)$/i;
+      if (kind === "image" && localSource && raster.test(product.sourceRef?.kind === "deliverable" ? localSource : name)) card.localPreview = localSource;
+      if (source && kind === "image" && raster.test(new URL(source).pathname)) card.preview = source;
+      const existing = cards.get(key);
+      const rank2 = (entry) => file2 ? -entry.createdAt : entry.createdAt || Infinity;
+      if (!existing || rank2(card) < rank2(existing) || rank2(card) === rank2(existing) && (card.requestId ?? card.id) < (existing.requestId ?? existing.id)) {
+        cards.set(key, card);
+      }
+    }
+  }
+  return [...cards.values()];
+}
+
 // src/services/work-view/request-evidence-refs.mjs
 function requestEvidenceRefs(request) {
   const refs = /* @__PURE__ */ new Map();
@@ -27326,6 +27477,8 @@ function renderCloudWorkView({ now, revision, documents = [], sessions = [], sha
     revision: String(revision),
     project,
     requests,
+    automaticReviewCards: automaticReviewCards(snapshot),
+    automaticReviewSources: automaticReviewSources(snapshot),
     focusAreas: view.focusAreas,
     savedRules: view.rules,
     agents: view.agents.map(
@@ -27523,11 +27676,12 @@ function changeReview(state, id, incoming) {
   if (incoming) state.reviews.set(id, incoming);
   else state.reviews.delete(id);
 }
-function applyAction(state, id, input2, at, members3, groupFocusId) {
+function applyAction(state, id, input2, at, members3, groupFocusId, replay = false) {
   if (input2.action !== "seen-group" && "cardId" in input2 && !state.cards.has(input2.cardId)) throw missing();
   switch (input2.action) {
     case "seen":
     case "skip": {
+      if (!replay && state.cards.get(input2.cardId)?.historical) throw missing();
       const current = state.reviews.get(input2.cardId);
       if ((current?.id ?? null) !== input2.expectedReviewId || current?.action === "seen") throw stale();
       changeReview(state, input2.cardId, { id, cardId: input2.cardId, action: input2.action, createdAt: at });
@@ -27564,17 +27718,18 @@ function applyAction(state, id, input2, at, members3, groupFocusId) {
       const displaced = /* @__PURE__ */ new Map();
       const firstMatch = groupFocusId ? void 0 : members3.map((m) => state.cards.get(m.cardId)).find((card) => card && focusKey(card.focus) === focusKey(input2.focus));
       const focusId2 = groupFocusId ?? firstMatch?.focusId ?? focusIdFor(input2.focus);
-      let label = input2.focus;
+      let label2 = input2.focus;
       for (const member of members3) {
         const card = state.cards.get(member.cardId);
         const old = state.reviews.get(member.cardId);
-        if (!card || card.focusId !== focusId2 || (old?.id ?? null) !== member.previous || old?.action === "seen") continue;
-        if (groupFocusId) label = card.focus;
+        if (!card || card.focusId !== focusId2 && !(replay && card.requestId && groupFocusId) || (old?.id ?? null) !== member.previous || old?.action === "seen") continue;
+        if (groupFocusId && card.focusId === focusId2) label2 = card.focus;
         displaced.set(card.id, old);
         changeReview(state, card.id, { id: groupReviewId(id, card.id), cardId: card.id, groupId: id, action: "seen", createdAt: at });
       }
+      if (replay && members3.length && members3.every((member) => !state.cards.has(member.cardId))) break;
       state.groups.set(id, {
-        summary: { id, focus: label, focusId: focusId2, createdAt: at, count: displaced.size, activeCount: displaced.size },
+        summary: { id, focus: label2, focusId: focusId2, createdAt: at, count: displaced.size, activeCount: displaced.size },
         displaced
       });
       break;
@@ -27600,6 +27755,28 @@ function readState(index, options) {
       if (card) state.cards.set(card.id, card);
     } else if (row.kind === "stack-event") events.push({ id: row.key, value: row.value });
   }
+  for (const card of options.automaticCards ?? []) {
+    if (index.rows.get(identity(REVIEW_STACK_CARD_KIND, card.id))?.deleted) continue;
+    const stored = state.cards.get(card.id);
+    state.cards.set(card.id, stored ? {
+      ...stored,
+      ...card.requestId && { requestId: card.requestId },
+      ...card.localSource && { localSource: card.localSource },
+      ...card.localPreview && { localPreview: card.localPreview }
+    } : card);
+  }
+  const historyCard = historyCardResolver((options.automaticSources ?? []).filter(
+    (source) => !options.redactText || options.redactText(source.id) === source.id
+  ));
+  const historical = /* @__PURE__ */ new Set();
+  function restoreActedCard(id, at) {
+    if (state.cards.has(id) || index.rows.has(identity(REVIEW_STACK_CARD_KIND, id))) return;
+    const card = historyCard(id, at);
+    if (card) {
+      state.cards.set(id, card);
+      historical.add(id);
+    }
+  }
   events.sort((a, b) => a.value.order - b.value.order || cmp(a.id, b.id));
   for (const { id, value } of events) {
     state.clock = Math.max(state.clock, value.order);
@@ -27614,11 +27791,17 @@ function readState(index, options) {
       members3.push(...part);
     }
     if (!complete) continue;
+    if ("cardId" in value.input && value.input.cardId) restoreActedCard(value.input.cardId, value.createdAt);
+    for (const member of members3) restoreActedCard(member.cardId, value.createdAt);
     try {
-      applyAction(state, id, value.input, value.createdAt, members3, value.focusId);
+      applyAction(state, id, value.input, value.createdAt, members3, value.focusId, true);
     } catch (error62) {
       if (!(error62 instanceof ReviewStackError)) throw error62;
     }
+  }
+  const noted = new Set([...state.followUps.values()].map((note) => note.cardId));
+  for (const id of historical) {
+    if (!state.reviews.has(id) && !state.bookmarks.get(id)?.saved && !noted.has(id)) state.cards.delete(id);
   }
   return state;
 }
@@ -27632,13 +27815,20 @@ function renderReviewStack(records, options = {}) {
   const newest = (a, b) => b.createdAt - a.createdAt || cmp(a.id, b.id);
   const cards = [...state.cards.values()].sort(newest).map((card) => {
     const meta3 = index.get(REVIEW_STACK_CARD_KIND, card.id);
-    return discloseCard(card, card.id, options.redactText, !!options.thumbnailUrl && meta3.imageParts > 0);
+    const disclosed = discloseCard(card, card.id, options.redactText, !!options.thumbnailUrl && !!meta3?.imageParts);
+    if (options.redactText) {
+      for (const field of ["requestId", "localSource", "localPreview"]) {
+        const value = disclosed[field];
+        if (value && options.redactText(value) !== value) delete disclosed[field];
+      }
+    }
+    return disclosed;
   });
   const followUps = [...state.followUps.values()].sort(newest).map((note) => options.redactText ? { ...note, body: options.redactText(note.body) } : note);
   const groups = [...state.groups.values()].map((g) => g.summary).sort(newest).map((group) => options.redactText ? { ...group, focus: options.redactText(group.focus) } : group);
   for (const { imageData, preview, ...metadata2 } of cards) {
     const manifest = index.get(REVIEW_STACK_CARD_KIND, metadata2.id);
-    const authoredPreview = manifest.imageParts ? manifest.preview : preview;
+    const authoredPreview = manifest?.imageParts ? manifest.preview : preview;
     if (authoredPreview !== void 0 && (!options.redactText || options.redactText(authoredPreview) === authoredPreview)) {
       revision.update(canonicalJson(authoredPreview));
     }
@@ -27779,20 +27969,20 @@ function prepareReviewStackWrite(records, operation, input2, mutationId, now = D
   if (receipt2 || previous && previous.fingerprint !== fingerprint2) throw conflict();
   if (previous) return { updates, result: { ok: true } };
   let action = options.redactText && parsedAction.action === "follow-up" ? { ...parsedAction, body: options.redactText(parsedAction.body) } : parsedAction;
-  const state = readState(index, { thumbnailUrl: (id) => id });
+  const state = readState(index, { ...options, thumbnailUrl: (id) => id });
   const members3 = [];
   let groupFocusId;
   if (action.action === "seen-group") {
     const selected = focusKey(action.focus);
     const displayKey = (card) => focusKey(options.redactText?.(card.focus) ?? card.focus);
     const anchor2 = action.cardId ? state.cards.get(action.cardId) : void 0;
-    if (action.cardId && !anchor2) throw missing();
+    if (action.cardId && (!anchor2 || anchor2.historical)) throw missing();
     if (anchor2 && displayKey(anchor2) !== selected) throw stale();
-    const matching = anchor2 ? [anchor2] : [...state.cards.values()].filter((c) => displayKey(c) === selected);
+    const matching = anchor2 ? [anchor2] : [...state.cards.values()].filter((c) => !c.historical && displayKey(c) === selected);
     if (!matching.length) throw missing();
     const scope = matching[0].focusId;
     if (matching.some((c) => c.focusId !== scope)) throw stale();
-    const groupCards = [...state.cards.values()].filter((c) => c.focusId === scope);
+    const groupCards = [...state.cards.values()].filter((c) => !c.historical && c.focusId === scope);
     for (const card of groupCards.sort((a, b) => cmp(a.id, b.id))) {
       const review = state.reviews.get(card.id);
       if (review?.action !== "seen") members3.push({ cardId: card.id, previous: review?.id ?? null });

@@ -67,10 +67,22 @@ export interface ReviewStackImportCard {
     imageData?: string;
     excerpt?: string;
 }
+export interface ReviewStackAutomaticSource {
+    id: string;
+    title: string;
+    focus: string;
+}
 export interface ReviewStackCard extends ReviewStackImportCard {
     id: string;
     createdAt: number;
     focusId?: string;
+    /** Read-side links and classification supplied by the Work View that owns the underlying records. */
+    requestId?: string;
+    localSource?: string;
+    localPreview?: string;
+    category?: 'decision';
+    /** A past review on a still-visible request. Available only in History. */
+    historical?: true;
 }
 export interface ReviewStackReview {
     id: string;
