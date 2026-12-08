@@ -20,8 +20,11 @@ import { SessionStore } from '../../../sqlite/SessionStore.js';
 import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
-import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
+import { epochMs } from '../../../../ui/epoch-ms.js';
+import { buildProjectWhereFilter, projectReadKeysFor, requestedSearchProjects } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
+
+const MAX_ADAPTIVE_CANDIDATES = 1600;
 
 export class ChromaSearchStrategy {
   constructor(
@@ -51,6 +54,7 @@ export class ChromaSearchStrategy {
       obsType,
       concepts,
       files,
+      hasToolError,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
       project,
@@ -59,7 +63,9 @@ export class ChromaSearchStrategy {
       dateRange,
       orderBy = 'date_desc',
       ignoreDefaultRecencyWindow = false,
-      keepCandidateWindow = false
+      keepCandidateWindow = false,
+      fixedCandidateWindow = false,
+      viewerSearch = false,
     } = options;
 
     if (!query) {
@@ -67,21 +73,22 @@ export class ChromaSearchStrategy {
     }
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
-    const searchSessions = isCategoryRequested(searchType, 'sessions');
-    const searchPrompts = isCategoryRequested(searchType, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
-    // The keys SearchManager scopes a search by, so this path agrees with it:
-    // the requested projects, their stored spellings, and one merge hop.
+    // Chroma's metadata filter uses stored spellings. SQLite applies the
+    // viewer's direct project scope to the current rows before paging.
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const whereFilter = this.buildWhereFilter(searchType, readKeys, platformSource);
+    const candidateProjects = viewerSearch ? requestedSearchProjects(project, projects) : readKeys;
 
     logger.debug('SEARCH', 'ChromaSearchStrategy: Querying Chroma', { query, searchType });
 
     return await this.executeChromaSearch(query, whereFilter, {
       searchObservations, searchSessions, searchPrompts,
-      obsType, concepts, files, orderBy, limit, offset, project,
-      projects: readKeys.length > 0 ? readKeys : undefined,
-      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow
+      obsType, concepts, files, hasToolError, orderBy, limit, offset, project,
+      projects: candidateProjects.length > 0 ? candidateProjects : undefined,
+      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow, viewerSearch,
     }, deadlineMs);
   }
 
@@ -95,6 +102,7 @@ export class ChromaSearchStrategy {
       obsType?: string | string[];
       concepts?: string | string[];
       files?: string | string[];
+      hasToolError?: boolean;
       orderBy: 'relevance' | 'date_desc' | 'date_asc';
       limit: number;
       offset: number;
@@ -104,6 +112,8 @@ export class ChromaSearchStrategy {
       dateRange?: DateRange;
       ignoreDefaultRecencyWindow: boolean;
       keepCandidateWindow: boolean;
+      fixedCandidateWindow: boolean;
+      viewerSearch: boolean;
     },
     deadlineMs?: number
   ): Promise<StrategySearchResult> {
@@ -113,12 +123,16 @@ export class ChromaSearchStrategy {
     // Reuse native observation search's finite 100..1600 windows (#4510):
     // at most ten transport calls / 13100 requested raw fragments. Explicit
     // larger budgets (e.g. corpus builds) retain their existing single window.
-    const maxCandidates = Math.max(1600, requiredResults);
-    let candidateLimit: number = requiredResults > 1600 ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
+    const maxCandidates = Math.max(MAX_ADAPTIVE_CANDIDATES, requiredResults);
+    // Ranked viewer pages all read the same bounded prefix. A single read gets
+    // that prefix without repeating the smaller windows of an adaptive search.
+    let candidateLimit: number = options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES
+      : requiredResults > MAX_ADAPTIVE_CANDIDATES ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
     const promptCache = new Map<number, UserPromptSearchResult | undefined>();
-    const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow, readEpoch);
     let results: SearchResults = { observations: [], sessions: [], prompts: [] };
     let budgetReached = false;
     const sqlOptions = {
@@ -126,6 +140,7 @@ export class ChromaSearchStrategy {
       project: options.project,
       projects: options.projects,
       platformSource: options.platformSource,
+      ...(options.viewerSearch && { viewerSearch: true }),
     };
     const fallbackRowIds = scopeRowIdsFor(this.sessionStore, {
       observations: options.searchObservations,
@@ -143,19 +158,23 @@ export class ChromaSearchStrategy {
       const categorized = this.categorizeByDocType(chromaResults, options);
       results = {
         observations: this.hydrateCandidates(categorized.obsIds, observationCache, ids =>
-          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files }), options.orderBy, acceptsDate),
+          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files, hasToolError: options.hasToolError, omitMetadata: true }), options.orderBy, acceptsDate, readEpoch),
         sessions: this.hydrateCandidates(categorized.sessionIds, sessionCache, ids =>
-          this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate),
+          this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
         prompts: this.hydrateCandidates(categorized.promptIds, promptCache, ids =>
-          this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate),
+          this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
       };
       // Each requested category is paged independently. A full prompt page
       // cannot make a partial observation or summary page sufficient.
       const enoughResults = (!options.searchObservations || results.observations.length >= requiredResults)
         && (!options.searchSessions || results.sessions.length >= requiredResults)
         && (!options.searchPrompts || results.prompts.length >= requiredResults);
-      if (enoughResults || progress.exhausted
-        || (progress.exhausted === undefined && chromaResults.ids.length < candidateLimit)) break;
+      const exhausted = progress.exhausted ?? chromaResults.ids.length < candidateLimit;
+      if (options.fixedCandidateWindow) {
+        budgetReached = !exhausted;
+        break;
+      }
+      if (enoughResults || exhausted) break;
       if (candidateLimit >= maxCandidates) {
         budgetReached = true;
         break;
@@ -163,7 +182,7 @@ export class ChromaSearchStrategy {
       candidateLimit = Math.min(candidateLimit * 2, maxCandidates);
     }
 
-    const end = options.keepCandidateWindow ? undefined : offset + limit;
+    const end = options.keepCandidateWindow || options.fixedCandidateWindow ? undefined : offset + limit;
     return {
       results: {
         observations: results.observations.slice(offset, end),
@@ -181,7 +200,8 @@ export class ChromaSearchStrategy {
     cache: Map<number, T | undefined>,
     hydrate: (ids: number[]) => T[],
     orderBy: 'relevance' | 'date_desc' | 'date_asc',
-    acceptsDate: (row: T) => boolean
+    acceptsDate: (row: T) => boolean,
+    readEpoch: (epoch: number) => number,
   ): T[] {
     const unseen = ids.filter(id => !cache.has(id));
     for (let offset = 0; offset < unseen.length; offset += 500) {
@@ -197,8 +217,8 @@ export class ChromaSearchStrategy {
       return row ? [row] : [];
     });
     if (orderBy !== 'relevance') rows.sort((a, b) => orderBy === 'date_asc'
-      ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-      : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
+      ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+      : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
     return rows;
   }
 
@@ -227,7 +247,8 @@ export class ChromaSearchStrategy {
 
   private recencyFilter(
     dateRange: DateRange | undefined,
-    ignoreDefaultRecencyWindow: boolean
+    ignoreDefaultRecencyWindow: boolean,
+    readEpoch: (epoch: number) => number = epoch => epoch,
   ): (row: { created_at_epoch: number }) => boolean {
     let startEpoch: number | undefined;
     let endEpoch: number | undefined;
@@ -243,9 +264,11 @@ export class ChromaSearchStrategy {
       startEpoch = Date.now() - this.defaultRecencyWindowMs;
     }
 
-    return row => row.created_at_epoch != null
-      && (startEpoch === undefined || row.created_at_epoch >= startEpoch)
-      && (endEpoch === undefined || row.created_at_epoch <= endEpoch);
+    return row => {
+      if (row.created_at_epoch == null) return false;
+      const epoch = readEpoch(row.created_at_epoch);
+      return (startEpoch === undefined || epoch >= startEpoch) && (endEpoch === undefined || epoch <= endEpoch);
+    };
   }
 
   private categorizeByDocType(
