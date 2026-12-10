@@ -2652,10 +2652,11 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef: sourceRef
   const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
   return [{ kind: "pull-request", title: short(titleText) ?? `PR #${url3.split("/").at(-1)}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
 }
-function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 }) {
+function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector = false }) {
   const repoPart = (value) => typeof value === "string" && /^[\w.-]+$/.test(value);
   const numericId = (value) => typeof value === "string" && /^[1-9]\d*$/.test(value) || Number.isSafeInteger(value) && value > 0;
-  if (!repoPart(input2.owner) || !repoPart(input2.repo)) return [];
+  const [owner, repo] = connector && typeof input2.repository_full_name === "string" ? input2.repository_full_name.split("/") : [input2.owner, input2.repo];
+  if (!repoPart(owner) || !repoPart(repo) || connector && input2.repository_full_name !== `${owner}/${repo}`) return [];
   const refused = (value) => value?.isError === true || value?.is_error === true || value?.error != null || value?.status === "awaiting_user_submission";
   if (refused(response) || refused(response?.structuredContent)) return [];
   const blocks = Array.isArray(response) ? response : response?.content;
@@ -2665,11 +2666,13 @@ function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourc
     ...Array.isArray(blocks) ? blocks.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => parse(block.text)) : []
   ];
   for (const result of candidates) {
-    if (!result || typeof result !== "object" || refused(result) || !numericId(result.id)) continue;
-    const url3 = safeWebUrl(result.html_url ?? result.url);
+    if (!result || typeof result !== "object" || refused(result)) continue;
+    const created = connector ? Number.isSafeInteger(result.number) && result.number > 0 && (result.state === "open" || result.state === "closed") && typeof result.head_sha === "string" && /^[0-9a-f]{40}$/i.test(result.head_sha) && !/^0+$/.test(result.head_sha) : numericId(result.id);
+    if (!created) continue;
+    const url3 = safeWebUrl(connector ? result.url : result.html_url ?? result.url);
     if (!url3) continue;
     const parsed = new URL(url3), path = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(parsed.pathname);
-    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path || path[1].toLowerCase() !== input2.owner.toLowerCase() || path[2].toLowerCase() !== input2.repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path[3])) continue;
+    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path || path[1].toLowerCase() !== owner.toLowerCase() || path[2].toLowerCase() !== repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path[3])) continue;
     return [{ kind: "pull-request", title: short(result.title ?? input2.title) ?? `PR #${path[3]}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
   }
   return [];
@@ -2690,13 +2693,16 @@ function productsFromToolUse(call) {
   const input2 = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
   const sourceRef2 = { kind: "tool-use", id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
-  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name)) return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 });
+  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
+    return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
+  }
   if (call.tool_name === "Bash" && typeof input2.command === "string") {
     const out = outputText(call, response);
     return [...pullRequestFrom(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 }), ...gitProductsFromCommand(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  if (response.isError === true || response.is_error === true) return [];
   if (call.tool_name === "Artifact" && (input2.action ?? "publish") !== "publish") return [];
   if (call.tool_name === "Artifact" && input2.asset) return [];
   const urls = [...new Set(urlsIn(response))].filter((url3) => !/\/(?:api|oauth)\//.test(new URL(url3).pathname));
@@ -2823,7 +2829,7 @@ function fileUrl(product) {
   const ref = product.sourceRef;
   return product.path && ref ? `/api/work-view/file/${ref.kind}/${ref.id}/${ref.index ?? 0}` : null;
 }
-var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN;
+var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -2853,6 +2859,7 @@ var init_work_product = __esm({
       { match: /sites__save_version_and_deploy/, kind: "deployment" }
     ];
     GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
+    GITHUB_CONNECTOR_PULL_REQUEST_TOOL = "mcp__codex_apps__github_create_pull_request";
     WORK_PRODUCT_FIELDS = /* @__PURE__ */ new Set(["work_product", "work_products", "deliverable", "deliverables"]);
     LEGACY_KINDS = { docs_url: "documentation", documentation_url: "documentation", promo_url: "promotion", announcement_url: "promotion", pr_url: "pull-request", deck_url: "deck", artifact_url: "artifact" };
     MAX_TITLE = 140;
@@ -2862,7 +2869,9 @@ var init_work_product = __esm({
       const codePoints = [...text6];
       return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}…` : text6;
     };
-    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
+    GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+    GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks` + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}` + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
+    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);
     GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|(?:git@)?github\.com:|ssh:\/\/(?:git@)?(?:github\.com(?::22)?|ssh\.github\.com:443)\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
     SHA = "[0-9a-f]{7,40}";
@@ -2871,6 +2880,11 @@ var init_work_product = __esm({
     BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
     productKey = (product) => product.kind === "commit" && product.sha ? `commit:${product.sha}` : product.kind === "branch" && product.branch ? `branch:${product.repo ?? ""}:${product.branch}` : product.productId ?? product.url ?? product.path;
     FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(" OR ");
+    PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
+  OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
+  OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
+  OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
+  OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
   }
 });
 
@@ -3065,17 +3079,28 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
   const flattened = (view.agents ?? []).flatMap((agent) => (agent.work ?? []).map((item) => ({ ...item, agentId: agent.id, agentLabel: agent.label, agentSessionId: agent.sessionId })));
   const subagentIds = new Set((view.agents ?? []).filter((agent) => agent.isSubagent).map((agent) => agent.id));
   const activityPool = /* @__PURE__ */ new Map();
+  const agentsById = /* @__PURE__ */ new Map();
+  const agentsBySession = /* @__PURE__ */ new Map();
+  for (const [order, agent] of (view.agents ?? []).entries()) {
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    if (!agentsBySession.has(agent.sessionId)) agentsBySession.set(agent.sessionId, []);
+    agentsBySession.get(agent.sessionId).push({ agent, order });
+  }
   for (const agent of view.agents ?? []) for (const activity of agent.activity ?? []) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
   for (const activity of view.recentActivity ?? []) {
-    const agent = (view.agents ?? []).find((candidate) => candidate.id === activity.agentGroupId);
+    const agent = agentsById.get(activity.agentGroupId);
     if (agent) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
+  }
+  const activityByAgent = /* @__PURE__ */ new Map();
+  for (const activity of activityPool.values()) {
+    if (!activityByAgent.has(activity.agentId)) activityByAgent.set(activity.agentId, []);
+    activityByAgent.get(activity.agentId).push(activity);
   }
   function activityFor(items, requestId, limit) {
     const matches = /* @__PURE__ */ new Map();
     for (const item of items) {
       const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
-      for (const activity of activityPool.values()) {
-        if (activity.agentId !== item.agentId) continue;
+      for (const activity of activityByAgent.get(item.agentId) ?? []) {
         const direct = refs.has(activity.id) || activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`);
         const observationForPrompt = activity.kind === "observation" && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
@@ -3209,7 +3234,13 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
   for (const request of requests.values()) {
     const merged = mergeProducts([...recordedProducts.get(request) ?? [], ...request.items.flatMap((item) => item.workProduct ?? [])]);
     request.sourceProductHash = createHash4("sha256").update(canonicalJson(JSON.parse(JSON.stringify(merged)))).digest("hex");
-    request.sourceProductRecordedAtEpoch = merged.every((product) => Number.isFinite(product.atEpoch) && product.atEpoch > 0) ? merged.reduce((latest, product) => Math.max(latest, product.atEpoch), 0) : null;
+    let latestProductEpoch = 0, allProductTimesKnown = true;
+    for (const product of merged) {
+      if (Number.isFinite(product.atEpoch) && product.atEpoch > 0) latestProductEpoch = Math.max(latestProductEpoch, product.atEpoch);
+      else allProductTimesKnown = false;
+    }
+    request.sourceProductRecordedAtEpoch = allProductTimesKnown ? latestProductEpoch : null;
+    request.updatedAtEpoch = Math.max(request.updatedAtEpoch, latestProductEpoch);
     const copies = localFiles ? merged.filter((product) => product.deliverable && product.sourcePath) : [];
     const coverage = new Map(copies.map((copy) => [copy, copyCoversSource(copy, copy.sourcePath)]));
     const covered = (product) => Boolean(product.path) && copies.some((copy) => copy.sourcePath === product.path && coverage.get(copy));
@@ -3222,7 +3253,8 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
     const related = [...relatedIds].flatMap((id) => promptsBySession.get(id) ?? []);
     request.updatedAtEpoch = Math.max(request.updatedAtEpoch, request.original.atEpoch ?? 0, ...related.map((prompt) => prompt.created_at_epoch ?? 0));
     if (!request.agentIds.length) {
-      for (const agent of view.agents ?? []) if (relatedIds.has(agent.sessionId) && !request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+      const relatedAgents = [...relatedIds].flatMap((id) => agentsBySession.get(id) ?? []).sort((a, b) => a.order - b.order);
+      for (const { agent } of relatedAgents) if (!request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
     }
     request.scopeUpdates = related.filter((prompt) => !(request.original.source === "user-prompt" && prompt.id === request.original.sourceId) && requestText(prompt.prompt_text) && (request.original.promptNumber == null || prompt.prompt_number >= request.original.promptNumber)).sort((a, b) => {
       const first = conversationKey(sessions.get(a.session_db_id)) ?? "";
@@ -3477,7 +3509,12 @@ var init_my_rules = __esm({
     text = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote2;
+    shortQuote = (quote2) => {
+      if (quote2.length <= MAX_QUOTE_CHARS) return quote2;
+      let end = MAX_QUOTE_CHARS - 1;
+      if (/[\uD800-\uDBFF]/.test(quote2[end - 1]) && /[\uDC00-\uDFFF]/.test(quote2[end])) end -= 1;
+      return `${quote2.slice(0, end)}…`;
+    };
     ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
   }
 });
@@ -3624,7 +3661,7 @@ function parseSharedRow(row, localDeviceId, { redactionReceipt = null } = {}) {
   }
   fail("unknown record type");
 }
-var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedRecordKey, sharedValueHash, fail, text2, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
+var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text2, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
 var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
@@ -3638,6 +3675,8 @@ var init_shared_records = __esm({
     isSharedWorkList = (value) => typeof value === "string" && /^__my_work_v\d+:/.test(value);
     sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
     sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+    AUTO_RESOLVED_KINDS = /* @__PURE__ */ new Set(["copy", "story"]);
+    sharedKindResolvesConflict = (kind) => AUTO_RESOLVED_KINDS.has(kind);
     fail = (message) => {
       throw new TypeError(`Shared My Work: ${message}`);
     };
@@ -4314,7 +4353,6 @@ var init_progress_states = __esm({
 
 // src/services/work-view/request-groups.mjs
 import { createHash as createHash6 } from "node:crypto";
-import { homedir as homedir7 } from "node:os";
 import { join as join9 } from "node:path";
 function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = /* @__PURE__ */ new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
@@ -4419,8 +4457,9 @@ var init_request_groups = __esm({
     init_my_rules();
     init_progress_states();
     init_atomic_json();
+    init_data_dir();
     init_request_projection();
-    DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join9(homedir7(), ".claude-mem");
+    DATA_DIR2 = resolveDataDir();
     LEDGER_DIR = join9(DATA_DIR2, "work-view");
     LINK_KINDS = ["shared-work-list", "shared-request-id", "agent-judgment", "judge"];
     iso2 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
@@ -5112,6 +5151,7 @@ var SAMPLE_SUB_FOCUS_OF_REQUEST = {
 };
 
 // src/ui/my-work/src/data.ts
+var quoteTimeKey = (quote2) => quote2.recordedAt ?? quote2.at;
 var EVIDENCE_KINDS = ["prompt", "work-state", "observation", "summary", "session", "record"];
 var OTHER_FOCUS_AREA_ID2 = "other";
 var PULL_REQUEST = "https://example.com/pull/";
@@ -5370,7 +5410,6 @@ function createFocusAreaResolver(areas) {
 }
 var toSubFocus = (subFocus) => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy });
 var toAsk = (item) => ({ id: item.id, title: item.title, timesAsked: item.timesAsked, latestAt: item.latestAt, quotes: item.quotes });
-var newerStamp = (a, b) => a > b ? a : b;
 function toFocusModel(raw, minedAreas, minedAsks) {
   const areas = (raw ?? []).map((area) => ({
     id: area.focusAreaId,
@@ -5392,6 +5431,7 @@ function toFocusModel(raw, minedAreas, minedAsks) {
   })).sort(byFocusPriority);
   const resolveArea = createFocusAreaResolver(areas);
   const byId = new Map(areas.map((area) => [area.id, area]));
+  const latestRecordedAt = /* @__PURE__ */ new Map();
   const liveArea = (focusAreaId) => {
     const placed = resolveArea(focusAreaId);
     return placed && placed !== OTHER_FOCUS_AREA_ID2 ? byId.get(placed) : void 0;
@@ -5400,9 +5440,12 @@ function toFocusModel(raw, minedAreas, minedAsks) {
     const area = liveArea(item.focusAreaId);
     if (!area) continue;
     area.timesAsked = (area.timesAsked ?? 0) + item.timesAsked;
-    area.latestAt = area.latestAt === null ? item.latestAt : newerStamp(area.latestAt, item.latestAt);
-    const seen = new Set(area.quotes.map((quote2) => `${quote2.at}\0${quote2.quote}`));
-    area.quotes = [...area.quotes, ...item.quotes.filter((quote2) => !seen.has(`${quote2.at}\0${quote2.quote}`))].sort((a, b) => b.at.localeCompare(a.at));
+    if (area.latestAt === null || item.latestRecordedAt > (latestRecordedAt.get(area.id) ?? "")) {
+      area.latestAt = item.latestAt;
+      latestRecordedAt.set(area.id, item.latestRecordedAt);
+    }
+    const seen = new Set(area.quotes.map((quote2) => `${quoteTimeKey(quote2)}\0${quote2.quote}`));
+    area.quotes = [...area.quotes, ...item.quotes.filter((quote2) => !seen.has(`${quoteTimeKey(quote2)}\0${quote2.quote}`))].sort((a, b) => quoteTimeKey(b).localeCompare(quoteTimeKey(a)));
   }
   const otherAsks = [];
   for (const ask of minedAsks) {
@@ -5821,8 +5864,9 @@ function toGoalItem(item) {
     focusAreaId: item.focusAreaId,
     label: item.focusArea ?? item.product ?? (item.kind === "focus-area" ? "Focus area" : "Area not recorded"),
     latestAt: toGoalPromptStamp(item.latestAt, `The ${what}`),
+    latestRecordedAt: item.latestAt ?? "",
     timesAsked: requireRecordedCount(item.timesAsked, `How often the ${what} was asked`),
-    quotes: item.evidence.map((evidence2) => ({ at: toGoalPromptStamp(evidence2.at, `A quote under the ${what}`), quote: evidence2.quote }))
+    quotes: item.evidence.map((evidence2) => ({ at: toGoalPromptStamp(evidence2.at, `A quote under the ${what}`), recordedAt: evidence2.at ?? "", quote: evidence2.quote }))
   };
 }
 function periodLabel(periodStart, periodEndExclusive, currentYear) {
@@ -26778,7 +26822,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
     const current = recordOf(latest);
     heads.set(identity2, sameRevision.map(recordOf));
     if (history && latest.kind === "group") history.set(identity2, entries.map(recordOf));
-    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1) {
+    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
         key: latest.key,
@@ -27366,7 +27410,7 @@ function sharedState(heads, diagnostics, revision) {
     const competing = group.filter((row) => row.revision === winner.revision);
     records.set(key, winner);
     byKey.set(key, competing);
-    if (new Set(competing.map((row) => row.hash)).size > 1) conflicts.push({
+    if (new Set(competing.map((row) => row.hash)).size > 1 && !sharedKindResolvesConflict(winner.kind)) conflicts.push({
       kind: winner.kind,
       key: winner.key,
       revision: winner.revision,
