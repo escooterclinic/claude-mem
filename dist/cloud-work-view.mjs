@@ -277,6 +277,7 @@ var init_data_dir = __esm({
 // src/shared/paths.ts
 import { join as join4, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir3 } from "os";
+import { mkdirSync as mkdirSync2, chmodSync } from "fs";
 import { fileURLToPath } from "url";
 function getDirname() {
   if (typeof __dirname !== "undefined") {
@@ -284,7 +285,15 @@ function getDirname() {
   }
   return dirname2(fileURLToPath(import.meta.url));
 }
-var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, paths;
+function ensurePrivateDir(dirPath) {
+  mkdirSync2(dirPath, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+  if (process.platform === "win32") return;
+  try {
+    chmodSync(dirPath, OWNER_ONLY_DIR_MODE);
+  } catch {
+  }
+}
+var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, OWNER_ONLY_DIR_MODE, paths;
 var init_paths = __esm({
   "src/shared/paths.ts"() {
     "use strict";
@@ -303,6 +312,7 @@ var init_paths = __esm({
     DB_PATH = join4(DATA_DIR, DB_FILENAME);
     OBSERVER_SESSIONS_DIR = join4(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
+    OWNER_ONLY_DIR_MODE = 448;
     paths = {
       dataDir: () => DATA_DIR,
       workerPid: () => join4(DATA_DIR, "worker.pid"),
@@ -336,7 +346,7 @@ var init_paths = __esm({
 });
 
 // src/utils/logger.ts
-import { closeSync as closeSync2, existsSync as existsSync3, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync2, existsSync as existsSync3, fstatSync, mkdirSync as mkdirSync3, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join5 } from "path";
 function parseLogLevel(value) {
   const name = (value || "INFO").toString().toUpperCase();
@@ -386,7 +396,7 @@ var init_logger = __esm({
         try {
           const logsDir = paths.logsDir();
           if (!existsSync3(logsDir)) {
-            mkdirSync2(logsDir, { recursive: true });
+            ensurePrivateDir(logsDir);
           }
           this.logFilePath = join5(logsDir, `claude-mem-${date6}.log`);
           this.logFileInitialized = true;
@@ -428,7 +438,7 @@ var init_logger = __esm({
           if (!current) this.closeLogFd();
         }
         if (this.logFd === null) {
-          mkdirSync2(dirname3(path), { recursive: true });
+          mkdirSync3(dirname3(path), { recursive: true });
           this.logFd = openSync2(path, "a");
         }
         try {
@@ -810,6 +820,14 @@ function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
 function getDefaultWorkerPort(dataDir, options) {
   return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
 }
+function parseWorkerPortValue(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text6 = String(raw).trim();
+  if (!/^\d+$/.test(text6)) return null;
+  const port = Number(text6);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
 function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
   const platform = options.platform ?? process.platform;
   const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
@@ -943,6 +961,9 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SKILLS_DISABLED: "",
         // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
         CLAUDE_MEM_HOOKS_MODULE_DISABLED: "false",
+        // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+        // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+        CLAUDE_MEM_LAUNCHER: "auto",
         CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: "true",
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
         // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -1000,6 +1021,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PROVIDER_BY_SOURCE: "",
         CLAUDE_MEM_OBSERVER_ENABLED: "true",
         // 'false' disables new observation and session-summary capture calls
+        CLAUDE_MEM_OBSERVER_ACCOUNT: "",
+        // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
         // Image capture is on: the viewer's "Keep images" switch turns it off.
         // No total local cap, by the owner's call (2026-11-05): each image is
         // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -1364,6 +1387,14 @@ var init_SettingsDefaultsManager = __esm({
         // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
         CLAUDE_MEM_WORK_VIEW_COPY_MODEL: "",
         // Optional model override for generated My Work copy; empty uses the selected provider's configured model
+        CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
+        // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+        CLAUDE_MEM_DREX_API_KEY: "",
+        // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+        CLAUDE_MEM_DREX_MODEL: "drex-latest",
+        // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
+        CLAUDE_MEM_DREX_BASE_URL: "",
+        // Empty = https://console.nace.ai/v1
         CLAUDE_MEM_WORK_VIEW_AGENT: "",
         // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
         CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: "",
@@ -1419,6 +1450,15 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_NOTION_TOKEN: "",
         CLAUDE_MEM_NOTION_DATABASE_ID: "",
         CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: "true",
+        // Optional Hindsight export: each new observation is retained into a
+        // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+        // extension) can recall it. Off by default; a no-op until the server URL
+        // and bank id are set. The API key is file/env only and masked on
+        // GET /api/settings.
+        CLAUDE_MEM_HINDSIGHT_ENABLED: "false",
+        CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
+        CLAUDE_MEM_HINDSIGHT_API_KEY: "",
+        CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1499,10 +1539,10 @@ var init_SettingsDefaultsManager = __esm({
       static defaultsForSettingsPath(settingsPath) {
         const defaults = { ...this.DEFAULTS };
         const dataDir = dirname4(settingsPath);
-        const workerPort = String(getDefaultWorkerPort(dataDir));
+        const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
         const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
         defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
         defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
         defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
         return defaults;
@@ -2749,10 +2789,12 @@ function mergeProducts(lists, limit = 60) {
   const recorded = lists.flat();
   const resolveSha = commitShaResolver(recorded.flatMap((product) => product.kind === "commit" && product.sha ? [product.sha] : product.heads ?? []));
   const products = recorded.map((product) => product.kind === "commit" && product.sha ? { ...product, sha: resolveSha(product.sha) ?? product.sha } : product);
+  products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0));
   const pushesByBranch = /* @__PURE__ */ new Map(), repoByHead = /* @__PURE__ */ new Map(), repoBySource = /* @__PURE__ */ new Map();
   for (const product of products) if (product.kind === "branch" && product.repo) {
-    if (!pushesByBranch.has(product.branch)) pushesByBranch.set(product.branch, []);
-    pushesByBranch.get(product.branch).push(product);
+    const latest = pushesByBranch.get(product.branch);
+    if (!latest) pushesByBranch.set(product.branch, [product]);
+    else if (latest.length === 1 && latest[0].repo !== product.repo) latest.push(product);
     for (const head of product.heads ?? []) {
       const sha = resolveSha(head);
       if (sha === null) continue;
@@ -2776,7 +2818,7 @@ function mergeProducts(lists, limit = 60) {
     repoBySource.get(source).add(repo);
   }
   const unique = /* @__PURE__ */ new Map();
-  for (const product of products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0))) {
+  for (const product of products) {
     const isGit = product.kind === "commit" || product.kind === "branch";
     const sourceRepos = repoBySource.get(sourceKey(product));
     const repo = isGit && !product.repo ? repoOf(product) ?? (product.kind === "commit" && sourceRepos?.size === 1 ? [...sourceRepos][0] : null) : null;
@@ -3121,10 +3163,20 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
     const key = conversationKey(session);
     if (key && !sessionsByKey.has(key)) sessionsByKey.set(key, session);
   }
+  let projectsByGroup;
   const rootFromMembers = (groupId, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
-    const memberRoots = new Set(Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => getProjectRoot(sessionsByKey.get(key)?.project)).filter(Boolean));
+    if (!projectsByGroup) {
+      projectsByGroup = /* @__PURE__ */ new Map();
+      for (const [key, session] of sessionsByKey) {
+        const id = ledger.groups.conversations[key];
+        if (!id) continue;
+        if (!projectsByGroup.has(id)) projectsByGroup.set(id, []);
+        projectsByGroup.get(id).push(session.project);
+      }
+    }
+    const memberRoots = new Set((projectsByGroup.get(groupId) ?? []).map((project) => getProjectRoot(project)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   const derivedRoots = /* @__PURE__ */ new Map();
@@ -3568,19 +3620,23 @@ function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail("invalid batch size");
   const identities = /* @__PURE__ */ new Set();
   const groups = [[]];
+  let groupBytes = 2;
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail("entry belongs to another batch");
     const identity2 = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity2)) fail("duplicate logical object in batch");
     identities.add(identity2);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) {
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
       group = [];
       groups.push(group);
+      groupBytes = 2;
     }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail("too many manifest parts");
   const manifests = groups.map((refs, part) => {
@@ -4442,7 +4498,7 @@ function openSuggestions(ledger) {
     at: suggestion.at ?? null
   }));
 }
-var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, emptyGroups, textTarget, SUB_FOCUS_AREA_MIN_REQUESTS;
+var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, emptyGroups, textTarget, SUB_FOCUS_AREA_MIN_REQUESTS, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -4467,6 +4523,7 @@ var init_request_groups = __esm({
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     textTarget = (max) => Math.floor(max * 0.75 / 10) * 10;
     SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
+    REFRESH_CLI_READ_COMMANDS = Object.freeze(["grouping-input", "pending", "show", "title-input", "focus-input", "sub-focus-input", "story-input"]);
   }
 });
 
@@ -5555,6 +5612,22 @@ var SOLO_REQUESTER = "You";
 
 // src/ui/my-work/src/live/to-work-model.ts
 init_request_limits();
+
+// src/shared/text-truncation.ts
+function retainTextHeadTail(text6, headChars, tailChars) {
+  let headEnd = Math.min(text6.length, Math.max(0, Math.floor(headChars)));
+  let tailStart = Math.max(headEnd, text6.length - Math.max(0, Math.floor(tailChars)));
+  const splitsPair = (offset) => {
+    const before = text6.charCodeAt(offset - 1);
+    const after = text6.charCodeAt(offset);
+    return before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343;
+  };
+  if (splitsPair(headEnd)) headEnd--;
+  if (splitsPair(tailStart)) tailStart++;
+  return { head: text6.slice(0, headEnd), tail: text6.slice(tailStart) };
+}
+
+// src/ui/my-work/src/live/to-work-model.ts
 var THIS_COMPUTER = { id: "this-computer", name: "This computer", syncedMinutesAgo: 0, online: true };
 var UNRECORDED_AGENT = { id: "agent-not-recorded", tool: "other", name: "Agent not recorded", role: "Recorded work", deviceId: THIS_COMPUTER.id };
 var RECORDED_SESSION_ROLE = "Recorded session";
@@ -5613,7 +5686,7 @@ function cleanText(value, max = 150) {
   const text6 = value.replace(/<(environment_context|instructions|system-reminder|INSTRUCTIONS|AGENTS)[\s\S]*?<\/\1>/gi, " ").replace(/```[\s\S]*?```/g, " ").replace(/<[^>]*>/g, " ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim();
   if (/^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text6)) return "";
   if (text6.length <= max) return text6;
-  const cut = text6.slice(0, max - 1);
+  const cut = retainTextHeadTail(text6, max - 1, 0).head;
   const boundary = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary > max * 0.65 ? boundary : max - 1).replace(/[,:;\-\s]+$/, "")}…`;
 }
@@ -26819,9 +26892,12 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted)
       };
     };
-    const current = recordOf(latest);
-    heads.set(identity2, sameRevision.map(recordOf));
-    if (history && latest.kind === "group") history.set(identity2, entries.map(recordOf));
+    const currentHeads = sameRevision.map(recordOf);
+    heads.set(identity2, currentHeads);
+    if (history && latest.kind === "group") {
+      const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
+      history.set(identity2, earlier.concat(currentHeads.map((head) => ({ ...head }))));
+    }
     if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
@@ -26830,7 +26906,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         writers: [...new Set(sameRevision.map((entry) => entry.writer))].sort()
       });
     }
-    records.set(identity2, current);
+    records.set(identity2, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
   const revision = sha256Base64Url(canonicalJson([...records].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
