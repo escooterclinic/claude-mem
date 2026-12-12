@@ -1251,6 +1251,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
         CLAUDE_MEM_CHROMA_DATABASE: "default_database",
         CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
+        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
+        // Callers wait 30s for a search, so the budget stays in 5000-25000
         CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
         // Chroma embedding/index writes can exceed the MCP SDK's 60s default
         CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
