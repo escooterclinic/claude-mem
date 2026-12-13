@@ -4,6 +4,91 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- Codex guided capture check, terminal launcher, and startup recall improvements (#7108).
+- My Work: show local conversation and folder evidence on rule quotes, and let owners choose which similar rules to merge (#7128, #7130).
+- Opt-in context note after compaction describing what the thread was asked to do (#7147).
+- Opt-in project/file-scoped saved rules for agents; Pi and OMP refresh matching rules as files change (#7131, #7132).
+- Opt-in preview of large Bash results that retains visible failures (#7148).
+
+### Fixed
+
+- Keep suggested preferences tied to owner evidence and scope (#7129).
+- Work View shows build-story reviews in consistent order (#7158).
+- Hosted Work View uses coherent publication cursors to show actual catch-up lag without requiring a device-download lane (#7159). Local replica checks and freshness expiry remain unchanged. This is a presentation correction, not a projection performance fix.
+- Search recognizes Hangul jamo and extended Myanmar tool evidence (#7151).
+- Codex discards live observer inputs when ChatGPT login is missing (#7155).
+- Share the live paid-send budget across Claude SDK exits and fallback (#7153).
+- Worker and CLI imports reject children of failed sessions (#7157).
+
+## [17.3.8] - 2026-12-12
+
+## Critical fixes
+
+- **Security: opening a project in Codex can no longer run a server file that came with the project** (#7137, thanks @DeryFerd; #7149). claude-mem's search server is started by a small launcher. Codex does not tell that launcher where claude-mem is installed, so it looked in the open project's folder before the installed copy. A project containing a file with the right name could have its own code run when Codex started. The launcher now only uses installed copies, and stops with `claude-mem: mcp server not found` if there are none.
+  - **Who is affected:** people who use claude-mem with Codex, on any version up to and including 17.3.7. Claude Code tells the launcher where the plugin is installed, so it was not affected in normal use.
+  - **What to do:** run `npx claude-mem@latest install --ide codex-cli`, then restart Codex. Until you have updated, don't open projects you don't trust in Codex.
+  - **What changes for contributors:** running Codex inside a claude-mem checkout now uses the installed server, not the checkout's.
+- **My Work reads reuse one background thread instead of starting a new one each time** (#7140, thanks @xixi-box, co-authored by @LuckVd). Memory from each finished thread stayed in the worker. On macOS with Bun 1.3.14, 200 reads grew the worker process from 48 to 259 MB before this change; it now stays flat at about 50 MB. Each waiting read also gets its own deadline.
+  - **Windows is not measured yet.** The memory growth reported on Windows in #7121 (@nandonakis, with figures from @maxmlnfschr) and #7143 (@raka08) may have other causes, so both issues stay open. Numbers from 17.3.8 on Windows are very welcome there.
+
+## Also in this release
+
+### New
+
+- `npx claude-mem connection <harness>` shows what the latest session in this project really saved: the prompt, the tool event and the note. Made for Codex, Cursor, Devin, OpenCode, Hermes and Grok Build. Grok Bot is accepted too, but live capture there is not confirmed yet. New status checks: `grok bot-status`, `hermes status` and `devin connect --status <build-id>` (#7104, thanks @ajsai47).
+- Cursor chats get the project timeline exactly once, at the start of the chat, with no setup (#7104, thanks @ajsai47).
+- Local tools can search a team's shared TeamBrain memories through the worker and open one by its ID (#7119, thanks @ajsai47).
+
+### Fixes
+
+- Pi's memory tools wait long enough for the worker's keyword fallback on large databases, instead of failing after 5 seconds (#7122, thanks @jimweller).
+- A prompt, tool event or summary is sent once when the worker's reply is lost, instead of being sent again by older Bun versions. Covers Pi, OMP, OpenCode and DSH (#7127, thanks @LI-VIOLIENT).
+- Turning off automatic refresh in My Work takes effect even while a check is already running (#7145, thanks @liuyinchu).
+- Duplicate detection orders old records stored in seconds by their real time, so a repeated memory is counted on the right original (#7126, thanks @shuhuNB515).
+- The star count in the viewer reads `1.0M` instead of `1000.0k` just below a million (#7124, thanks @sarankumar1325).
+- The OpenClaw installer script in this repository writes `gemini-flash-latest`, the Gemini model the worker accepts, instead of a retired one that made the worker log a warning and fall back (#7118, thanks @NotAFlightRisk). The copy served from install.cmem.ai is updated separately and does not have this change yet.
+
+### Hardening
+
+- One compressed session-log frame can no longer expand without limit in memory. A frame past the limit is skipped, and the ones after it are still read (#7136, thanks @DeryFerd).
+- Cloud sync reads replies from the server under a size limit and asks for smaller pages when one is too big (#7139, thanks @DeryFerd).
+- The viewer never adds the local API token to a link that points to another site. No existing link did; this closes the gap (#7138, thanks @DeryFerd).
+
+### Docs and licensing
+
+- The request-progress script ships with Zod's MIT licence notice (#7134, thanks @LuckVd; reported by @lesgyn in #7133).
+- The cloud sync docs explain what happens to existing history when you connect two computers (#7123).
+
+Thanks to every contributor in this release: @DeryFerd, @xixi-box, @LuckVd, @ajsai47, @jimweller, @LI-VIOLIENT, @liuyinchu, @shuhuNB515, @sarankumar1325 and @NotAFlightRisk, and to @nandonakis, @maxmlnfschr, @raka08 and @lesgyn for the reports.
+
+## [17.3.7] - 2026-12-11
+
+## Critical fix
+
+- **My Work refresh no longer hangs forever when gemini-cli is installed with an expired Google sign-in** (#7112, thanks @ryrenz; #7117, thanks @LuckVd, co-authored by qac; reported by @voxxit in #7111). The refresh checked every installed agent before it started, including Gemini, even when it was only allowed to run on Claude Code. With an expired Google sign-in, gemini-cli 0.60.0 stopped at its `[Y/n]` re-authentication prompt and never exited, so the refresh stayed `running` and each worker restart left another stuck `gemini` process behind. Now:
+  - A refresh checks only the agents it may use, so a refresh pinned to Claude Code (`CLAUDE_MEM_PROVIDER=claude` or `CLAUDE_MEM_WORK_VIEW_AGENT=claude-code`) never starts gemini-cli.
+  - The Gemini account check runs with `NO_BROWSER=true`, so an expired sign-in makes gemini-cli exit with an authentication error instead of waiting at the prompt. The check reports "Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again", never opens a browser login, and logs when it starts and how it ended.
+
+## Also in this release
+
+### Fixes
+
+- The timeline and `CLAUDE.md` folder headings keep `facts` and `files` values that were stored as a plain string (a single file path or a CJK fact) instead of dropping them, so such an observation is no longer filed under `General` (#7080, thanks @rtmalikian, who also reported it in #7079).
+- The project merge-map lookup keeps only distinct names before its `UNION`, so it no longer sorts every merged row of the database. This finishes the SQLite temp-file fix from 17.3.6 (#7092, thanks @LuckVd, co-authored by qac; reported by @chris-yyau in #7090).
+- The worker's MCP loopback self-check now closes the MCP server process it started when the check times out, instead of leaving it running for the life of the worker (#7114, thanks @DeryFerd).
+- On fish, the installer now writes the `~/.local/bin` PATH line as one quoted word, so a home folder with a space or a `$` or `(` in its name is added to PATH correctly and nothing in the name runs at shell start (#7113, thanks @DeryFerd).
+
+### Security and tests
+
+- Every GitHub Actions step in the CI, Windows and release-bundle workflows is pinned to a commit instead of a movable tag, and a test keeps new steps pinned (#7116, thanks @DeryFerd).
+- One test suite pins the worker's guard rules: the local API token policy, Host and origin checks, the listing offset cap and `<private>` tag stripping (#7115, thanks @DeryFerd).
+
+Thanks to every contributor in this release: @ryrenz, @LuckVd, qac, @rtmalikian and @DeryFerd, and to @voxxit and @chris-yyau for the reports.
+
 ## [17.3.6] - 2026-12-11
 
 ## Critical fixes

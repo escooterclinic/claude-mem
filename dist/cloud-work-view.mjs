@@ -1164,6 +1164,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_COMPACTION_NOTE_ENABLED: "false",
+        // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
         CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
         // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
@@ -1230,6 +1232,10 @@ var init_SettingsDefaultsManager = __esm({
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
+        CLAUDE_MEM_RULES_INJECT_MODE: "file",
+        // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+        CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
+        // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1517,6 +1523,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: "50000",
         // dedup-scan skips a project with more rows than this (memory safety)
         CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: "false",
+        CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: "false",
         CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: "0",
         // 0 = keep forever (default); N = purge linked tool_uses older than N days at worker start
         CLAUDE_MEM_LOG_RETENTION_DAYS: "30",
@@ -3085,8 +3092,8 @@ function humanRequestTitle(original) {
   const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
   const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
+  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}…`;
 }
 function placeholderTitleFromAsk(askText) {
   const ask = requestText(askText ?? null, FOCUS_ASK_CHARS);
@@ -3410,8 +3417,174 @@ var init_owner_goals = __esm({
   }
 });
 
+// src/services/work-view/rule-files.mjs
+function filePatterns(when) {
+  const match = /^files\s*[:：](.*)$/is.exec(when.trim());
+  if (!match) return null;
+  const patterns = match[1].split(/[,，]/).map((part) => part.trim().replaceAll("\\", "/").replace(/^\.\//, ""));
+  if (patterns.length > 12 || patterns.some(
+    (pattern) => !pattern || pattern.length > 300 || /[:\r\n\0\[\]{}]/.test(pattern) || pattern.split("/").some((part) => !part || part === "." || part === ".." || part.includes("**") && part !== "**")
+  )) return [];
+  return [...new Set(patterns)].sort();
+}
+function ruleActionKey(rule) {
+  return rule.then.trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+}
+var init_rule_files = __esm({
+  "src/services/work-view/rule-files.mjs"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/my-rules.mjs
 import { createHash as createHash5 } from "node:crypto";
+function ruleFeatureWeights(raw) {
+  const normalized = text(raw).toLowerCase();
+  const weights = /* @__PURE__ */ new Map();
+  const add = (key, weight) => weights.set(key, Math.max(weights.get(key) ?? 0, weight));
+  for (const match of normalized.matchAll(CJK_RUN_RE)) {
+    const run = match[0];
+    for (let index = 0; index < run.length; index++) {
+      const ch = run[index];
+      if (!CJK_STOP_CHARS.has(ch)) add(`c1:${ch}`, 0.35);
+      if (index + 1 < run.length) {
+        const bg = run.slice(index, index + 2);
+        add(`c2:${bg}`, 1);
+      }
+    }
+  }
+  for (const match of normalized.matchAll(LATIN_WORD_RE)) {
+    const word = match[0];
+    if (word.length < 2 || LATIN_STOP_WORDS.has(word)) continue;
+    add(`w:${word}`, 1);
+    if (word.length >= 5) {
+      for (let index = 0; index <= word.length - 3; index++) add(`l3:${word.slice(index, index + 3)}`, 0.3);
+    }
+  }
+  let sum = 0;
+  for (const weight of weights.values()) sum += weight;
+  return { weights, sum };
+}
+function weightedFeatureSimilarity({ weights: aWeights, sum: sumA }, { weights: bWeights, sum: sumB }) {
+  let overlap = 0;
+  if (!sumA || !sumB) return 0;
+  const [smaller, larger] = aWeights.size <= bWeights.size ? [aWeights, bWeights] : [bWeights, aWeights];
+  for (const [key, weight] of smaller) {
+    const other = larger.get(key);
+    if (other) overlap += Math.min(weight, other);
+  }
+  if (!overlap) return 0;
+  const dice = 2 * overlap / (sumA + sumB);
+  const containment = overlap / Math.min(sumA, sumB);
+  const lenRatio = Math.min(sumA, sumB) / Math.max(sumA, sumB);
+  return lenRatio >= 0.45 ? 0.55 * dice + 0.45 * containment : dice;
+}
+function ruleTextSimilarity(a, b) {
+  const aThen = typeof a === "string" ? text(a) : text(a?.then);
+  const bThen = typeof b === "string" ? text(b) : text(b?.then);
+  const aFull = typeof a === "string" ? aThen : [text(a?.when), aThen].filter(Boolean).join(" ");
+  const bFull = typeof b === "string" ? bThen : [text(b?.when), bThen].filter(Boolean).join(" ");
+  if (!aFull || !bFull) return 0;
+  if (aFull.toLowerCase() === bFull.toLowerCase() || aThen && aThen.toLowerCase() === bThen.toLowerCase()) return 1;
+  const fullScore = weightedFeatureSimilarity(ruleFeatureWeights(aFull), ruleFeatureWeights(bFull));
+  const thenScore = aThen && bThen && (aFull !== aThen || bFull !== bThen) ? weightedFeatureSimilarity(ruleFeatureWeights(aThen), ruleFeatureWeights(bThen)) * 0.96 : 0;
+  return Math.min(1, Math.max(fullScore, thenScore));
+}
+function boundary(rule) {
+  const patterns = filePatterns(text(rule.when));
+  return JSON.stringify([
+    rule.scopeTier,
+    rule.scopeTier === "everywhere" ? "" : text(rule.scopeName),
+    patterns ?? text(rule.when)
+  ]);
+}
+function sameRuleScope(a, b) {
+  return boundary(a) === boundary(b);
+}
+function constraints(raw) {
+  const value = raw.normalize("NFKC").toLowerCase();
+  const negative = value.match(/不要|不得|不许|禁止|不能|不准|切勿|避免|无需|不必|别|不|勿|严禁|\b(?:no|not|never|without|avoid|forbid|skip)\b|n['’]t/g) ?? [];
+  const direction = value.match(/启用|禁用|关闭|开启|允许|拒绝|删除|保留|增加|减少|\b(?:enable|disable|allow|deny|remove|keep|delete|before|after|increase|decrease)\b/g) ?? [];
+  const numbers = (value.match(quantity) ?? []).map((n) => countWords.get(n) ?? n);
+  const names = raw.match(/[\w.-]+(?:\/[\w.-]+)+|[\w-]+\.[a-zA-Z]+|\b[A-Z][A-Z0-9_]{1,}\b/g) ?? [];
+  return { negative, direction, numbers, names };
+}
+function actionFacts(action) {
+  const { negative, direction, numbers, names } = constraints(action);
+  return {
+    negative: negative.length > 0,
+    startsNegative: startsNegative.test(action),
+    limits: JSON.stringify([numbers, names]),
+    all: JSON.stringify([negative, direction, numbers, names]),
+    sides: opposites.map(([up, down]) => [up.test(action), down.test(action)])
+  };
+}
+function conflictingActions(left, right, semantic, close) {
+  if (left.sides.some(([up, down], i) => up && right.sides[i][1] || down && right.sides[i][0])) return true;
+  if (left.limits !== right.limits) return true;
+  if (semantic) return left.negative !== right.negative;
+  if (close) return left.all !== right.all;
+  return left.negative !== right.negative && (left.startsNegative || right.startsNegative);
+}
+function comparableScore(left, right) {
+  if (!sameRuleScope(left, right) || actionFacts(left.then).all !== actionFacts(right.then).all) return 0;
+  return ruleTextSimilarity(left.then, right.then);
+}
+function ruleWordingKey(rule) {
+  return JSON.stringify([boundary(rule), ruleActionKey(rule)]);
+}
+function combinedCount(rules) {
+  const seen = /* @__PURE__ */ new Set();
+  let count2 = 0;
+  for (const rule of rules) {
+    const keys = new Set(rule.quotes.map((item) => quoteKey(item.quote)).filter(Boolean));
+    const overlap = [...keys].filter((key) => seen.has(key)).length;
+    const n = Math.max(1, rule.timesSeen || 1);
+    count2 = keys.size && overlap === keys.size ? Math.max(count2, n) : count2 + Math.max(0, n - overlap);
+    for (const key of keys) seen.add(key);
+  }
+  return count2;
+}
+function mergeQuotes(lists) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const list2 of lists) {
+    for (const quote2 of list2 ?? []) {
+      const cleaned = text(quote2?.quote);
+      if (!cleaned) continue;
+      const key = quoteKey(cleaned);
+      const existing = byKey.get(key);
+      const ts = Date.parse(quote2.at ?? "");
+      const existingTs = Date.parse(existing?.at ?? "");
+      if (!existing || Number.isFinite(ts) && (!Number.isFinite(existingTs) || ts > existingTs)) {
+        byKey.set(key, { at: quote2.at ?? null, quote: shortQuote(cleaned), kind: quote2.kind ?? "directive" });
+      }
+    }
+  }
+  const all = [...byKey.values()].sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0));
+  return { quotes: all.slice(0, MAX_QUOTES), total: all.length };
+}
+function maxLatestAt(values2) {
+  const parsed = values2.map((value) => Date.parse(value ?? "")).filter(Number.isFinite);
+  return parsed.length ? new Date(Math.max(...parsed)).toISOString() : null;
+}
+function foldIntoRule(target, incoming) {
+  const merged = mergeQuotes([target.quotes, incoming.quotes]);
+  const totalQuotes = Math.max(merged.total, target.quotesTotal ?? 0, incoming.quotesTotal ?? 0);
+  const latestAt = maxLatestAt([target.latestAt, incoming.latestAt]);
+  return {
+    ...target,
+    timesSeen: combinedCount([target, incoming]),
+    latestAt: latestAt ?? target.latestAt,
+    quotes: merged.quotes,
+    quotesTotal: totalQuotes,
+    quotesOmitted: Math.max(0, totalQuotes - merged.quotes.length)
+  };
+}
+function ruleIdForPreference(preference2, scope = {}) {
+  const { scopeTier = "everywhere", scopeName = "", when = "" } = scope;
+  const key = scopeTier === "everywhere" && !text(when) ? String(preference2) : JSON.stringify([preference2, boundary({ scopeTier, scopeName, when })]);
+  return `pref_${createHash5("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
 function quoteLines(quotes) {
   return quotes.slice(0, MAX_QUOTES).map((quote2) => {
     const at = quote2.at && Number.isFinite(Date.parse(quote2.at)) ? new Date(quote2.at).toISOString().slice(0, 16).replace("T", " ") : "";
@@ -3428,14 +3601,24 @@ function parseQuoteLines(value, kind) {
 }
 function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text(quote2.quote)), kind: preference2.kind }));
+  return preferences.filter((preference2) => {
+    if (!text(preference2?.preference)) return false;
+    if (preference2.scopeTier === void 0) return true;
+    const tier = preference2.scopeTier;
+    if (!RULE_SCOPE_TIERS.includes(tier) || tier !== "everywhere" && !text(preference2.scopeName)) return false;
+    const patterns = filePatterns(text(preference2.when));
+    return !patterns || tier === "project" && patterns.length > 0;
+  }).map((preference2) => {
+    const ruleId = ruleIdForPreference(preference2.preference, preference2);
+    const originalQuotes = (Array.isArray(preference2.quotes) ? preference2.quotes : []).filter((quote2) => text(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text(quote2.quote)), kind: preference2.kind ?? "directive" }));
     const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    const scopeTier = RULE_SCOPE_TIERS.includes(preference2.scopeTier) ? preference2.scopeTier : "everywhere";
+    const scopeName = scopeTier === "everywhere" ? "Everywhere" : text(preference2.scopeName) || "Everywhere";
     return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
+      ruleId,
+      scopeTier,
+      scopeName,
       // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
       // would need a model call, which this view never makes; owner-goals' rules already carry their own.
       when: text(preference2.when),
@@ -3453,13 +3636,35 @@ function suggestionsFromStory(story) {
     };
   });
 }
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+function buildRules(state, ledger, { includeHints = true } = {}) {
+  const storySuggestions = suggestionsFromStory(ledger?.story);
+  const rules = /* @__PURE__ */ new Map();
   const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
   const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  const savedById = new Map(ruleTasks.map(({ fields }) => [fields.rule_id, fields]));
+  for (const rule of storySuggestions) {
+    const legacyId = ruleIdForPreference(rule.then);
+    const saved = savedById.get(legacyId);
+    if (saved) {
+      const same = sameRuleScope(rule, {
+        scopeTier: saved.scope_tier ?? "everywhere",
+        scopeName: saved.scope_name,
+        when: saved.when
+      });
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? "everywhere") === "everywhere" && !text(saved.when)) continue;
+      if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
+      else if (!same && saved.status === "dismissed" && rule.ruleId === legacyId && saved.then === rule.then) {
+        rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
+      }
+    }
+    const existing = rules.get(rule.ruleId);
+    rules.set(rule.ruleId, existing ? foldIntoRule(existing, rule) : rule);
+  }
+  const savedRuleIds = /* @__PURE__ */ new Set();
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    savedRuleIds.add(ruleId);
     const base = rules.get(ruleId) ?? {
       ruleId,
       scopeTier: "everywhere",
@@ -3500,7 +3705,59 @@ function buildRules(state, ledger) {
       savedAt: task.updatedAt
     });
   }
+  const representatives = /* @__PURE__ */ new Map();
+  const rejected = [];
+  const closeToRejected = [];
+  for (const rule of rules.values()) {
+    if (!rule.then) continue;
+    if (rule.status === "on" || rule.status === "off") representatives.set(ruleWordingKey(rule), rule.ruleId);
+    if (rule.status === "dismissed" && rule.setBy !== "owner") rejected.push(rule);
+  }
+  for (const [id, rule] of rules) {
+    if (savedRuleIds.has(id) || rule.status !== "suggested") continue;
+    const near = rejected.find((other) => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    if (near) {
+      closeToRejected.push({ ruleId: id, when: rule.when, then: rule.then, rejectedRuleId: near.ruleId, rejectedThen: near.then });
+      rules.delete(id);
+      continue;
+    }
+    const key = ruleWordingKey(rule);
+    const prior = representatives.get(key);
+    if (prior) {
+      rules.set(prior, foldIntoRule(rules.get(prior), rule));
+      rules.delete(id);
+    } else representatives.set(key, id);
+  }
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const comparePool = shown.filter((rule) => rule.status === "on" || rule.status === "off" || rule.status === "suggested");
+  const similarById = /* @__PURE__ */ new Map();
+  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs : []);
+  const fingerprints = semanticPairs.size ? comparePool.map((rule) => ruleIdForPreference(rule.then, rule)) : [];
+  const boundaries = includeHints ? comparePool.map(boundary) : [];
+  const features = includeHints ? comparePool.map((rule) => ruleFeatureWeights(rule.then)) : [];
+  const facts = includeHints ? comparePool.map((rule) => actionFacts(rule.then)) : [];
+  for (let i = 0; includeHints && i < comparePool.length; i++) {
+    const left = comparePool[i];
+    for (let j = i + 1; j < comparePool.length; j++) {
+      const right = comparePool[j];
+      if (boundaries[i] !== boundaries[j]) continue;
+      const semantic = semanticPairs.size > 0 && semanticPairs.has([fingerprints[i], fingerprints[j]].sort().join(":"));
+      const score = left.then.toLowerCase() === right.then.toLowerCase() ? 1 : weightedFeatureSimilarity(features[i], features[j]);
+      if (!semantic && score < SIMILAR_HINT_MIN_SIMILARITY) continue;
+      if (conflictingActions(facts[i], facts[j], semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
+      const rounded = Math.round(score * 100) / 100;
+      const pushHint = (ownerId, other) => {
+        const list2 = similarById.get(ownerId) ?? [];
+        list2.push({ ruleId: other.ruleId, score: rounded, ...semantic ? { semantic: true } : {}, status: other.status, when: other.when, then: other.then });
+        similarById.set(ownerId, list2);
+      };
+      pushHint(left.ruleId, right);
+      pushHint(right.ruleId, left);
+    }
+  }
+  for (const list2 of similarById.values()) {
+    list2.sort((a, b) => Number(a.status !== "on") - Number(b.status !== "on") || Number(!!b.semantic) - Number(!!a.semantic) || b.score - a.score);
+  }
   const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
   for (const rule of shown) {
     const id = ruleScopeId(rule.scopeTier, rule.scopeName);
@@ -3508,13 +3765,23 @@ function buildRules(state, ledger) {
   }
   const story = ledger?.story ?? null;
   return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    rules: shown.map((rule) => {
+      const similarTo = similarById.get(rule.ruleId)?.slice(0, MAX_SIMILAR_HINTS);
+      return {
+        ...rule,
+        // Fingerprint the source before adding hints or local display metadata.
+        mergeVersion: createHash5("sha256").update(JSON.stringify(rule)).digest("hex"),
+        scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
+        ...similarTo?.length ? { similarTo } : {}
+      };
+    }),
     ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
     rulesLearning: story ? {
       preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
       newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
       reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
+      writtenAt: story.writtenAt ?? null,
+      closeToRejected
     } : null
   };
 }
@@ -3546,10 +3813,11 @@ function ruleRowFields(rule) {
   if (JSON.stringify(fields).length > 2e3) throw new RangeError("This rule is too long to save. Shorten it.");
   return fields;
 }
-var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, ruleTaskName, text, count, quoteCount, shortQuote, ruleScopeId;
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, CLOSE_WORDING_SIMILARITY, AUTO_SUPPRESS_DISMISSED_SIMILARITY, SIMILAR_HINT_MIN_SIMILARITY, MAX_SIMILAR_HINTS, CJK_RUN_RE, LATIN_WORD_RE, CJK_STOP_CHARS, LATIN_STOP_WORDS, countWords, quantity, opposites, startsNegative, quoteKey, isMyRulesList, ruleTaskName, text, count, quoteCount, shortQuote, ruleScopeId;
 var init_my_rules = __esm({
   "src/services/work-view/my-rules.mjs"() {
     "use strict";
+    init_rule_files();
     MY_RULES_LIST = "my-rules";
     RULE_TASK_PREFIX = "Rule: ";
     RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
@@ -3557,8 +3825,49 @@ var init_my_rules = __esm({
     SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
     MAX_QUOTES = 3;
     MAX_QUOTE_CHARS = 200;
+    CLOSE_WORDING_SIMILARITY = 0.78;
+    AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.9;
+    SIMILAR_HINT_MIN_SIMILARITY = 0.36;
+    MAX_SIMILAR_HINTS = 3;
+    CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
+    LATIN_WORD_RE = /[a-z0-9]+/g;
+    CJK_STOP_CHARS = /* @__PURE__ */ new Set([..."的了是在和与及要不把给用按只先再从对为到也都有就这那会让时中里上下来去并或而被将很更最"]);
+    LATIN_STOP_WORDS = /* @__PURE__ */ new Set(["the", "a", "an", "to", "of", "in", "on", "for", "with", "by", "is", "are", "be", "it", "this", "that", "when", "then", "and", "or", "not", "do", "always", "never", "use", "make"]);
+    countWords = /* @__PURE__ */ new Map([
+      ["once", "1"],
+      ["twice", "2"],
+      ["one", "1"],
+      ["two", "2"],
+      ["three", "3"],
+      ["four", "4"],
+      ["five", "5"],
+      ["six", "6"],
+      ["seven", "7"],
+      ["eight", "8"],
+      ["nine", "9"],
+      ["ten", "10"],
+      ["一", "1"],
+      ["两", "2"],
+      ["二", "2"],
+      ["三", "3"],
+      ["四", "4"],
+      ["五", "5"],
+      ["六", "6"],
+      ["七", "7"],
+      ["八", "8"],
+      ["九", "9"],
+      ["十", "10"]
+    ]);
+    quantity = /\d+(?:\.\d+)?%?|\b(?:once|twice)\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:times?|attempts?|retries|seconds?|minutes?|hours?|days?|steps?|lines?)\b)|(?<!哪|每|这|那|第)[一两二三四五六七八九十](?=次|遍|轮|步|行|秒|分钟|小时|天)/g;
+    opposites = [
+      [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
+      [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
+      [/\bbefore\b|之前/i, /\bafter\b|之后/i],
+      [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i]
+    ];
+    startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
+    quoteKey = (value) => text(value).replace(/\s+/g, " ").toLowerCase();
     isMyRulesList = (name) => name === MY_RULES_LIST;
-    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
     ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
     text = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -4512,6 +4821,7 @@ var init_request_groups = __esm({
     init_shared_file_hooks();
     init_work_state_status();
     init_work_state_reduce();
+    init_rule_files();
     init_my_rules();
     init_progress_states();
     init_atomic_json();
@@ -5689,8 +5999,8 @@ function cleanText(value, max = 150) {
   if (/^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text6)) return "";
   if (text6.length <= max) return text6;
   const cut = retainTextHeadTail(text6, max - 1, 0).head;
-  const boundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, boundary > max * 0.65 ? boundary : max - 1).replace(/[,:;\-\s]+$/, "")}…`;
+  const boundary2 = cut.lastIndexOf(" ");
+  return `${cut.slice(0, boundary2 > max * 0.65 ? boundary2 : max - 1).replace(/[,:;\-\s]+$/, "")}…`;
 }
 var isoOf = (epoch2) => new Date(epoch2).toISOString();
 var lowercaseMeridiem = (text6) => text6.replace(/\s?(AM|PM)$/, (_, meridiem) => ` ${meridiem.toLowerCase()}`);
@@ -6012,7 +6322,13 @@ function toOwnerRule(rule, now) {
   const latest = Date.parse(rule.latestAt ?? "");
   const quotes = rule.quotes.map((quote2) => {
     const at = Date.parse(quote2.at ?? "");
-    return { at: Number.isFinite(at) ? formatDateTime(at) : null, ...Number.isFinite(at) ? { atIso: isoOf(at) } : {}, quote: quote2.quote, kind: QUOTE_KINDS.includes(quote2.kind) ? quote2.kind : "directive", where: "prompt" };
+    return {
+      ...quote2,
+      at: Number.isFinite(at) ? formatDateTime(at) : null,
+      ...Number.isFinite(at) ? { atIso: isoOf(at) } : {},
+      kind: QUOTE_KINDS.includes(quote2.kind) ? quote2.kind : "directive",
+      where: "prompt"
+    };
   });
   const savedAt = Date.parse(rule.savedAt ?? "");
   const records = [
@@ -6037,6 +6353,8 @@ function toOwnerRule(rule, now) {
     source,
     status: rule.status,
     replacedBy: rule.replacedBy ? { ruleId: rule.replacedBy, at: Number.isFinite(replacedAt) ? formatRecordTime(replacedAt, now) : null, ...Number.isFinite(replacedAt) ? { atIso: isoOf(replacedAt) } : {} } : void 0,
+    ...rule.mergeVersion ? { mergeVersion: rule.mergeVersion } : {},
+    ...rule.similarTo?.length ? { similarTo: rule.similarTo } : {},
     records
   };
 }
@@ -6046,7 +6364,7 @@ function toRulesModel(snapshot, now) {
   const progressRun = Number.isFinite(writtenAt) ? { label: REQUEST_PROGRESS_SKILL, lastRunAt: formatDateTime(writtenAt), lastRunAtIso: isoOf(writtenAt), deviceName: THIS_COMPUTER.name.toLowerCase() } : null;
   const base = {
     ruleScopes: snapshot.ruleScopes ?? [],
-    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead } : null,
+    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead, ...learning.closeToRejected?.length ? { closeToRejected: learning.closeToRejected } : {} } : null,
     rulesFile: snapshot.rulesFile ?? null,
     progressRun
   };
@@ -22349,16 +22667,16 @@ function foldObjects(members3) {
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
-    const constraints = [];
+    const constraints2 = [];
     for (const object4 of objects) {
       const constraint = undeclaredConstraint(object4);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
-        constraints.push(constraint);
+      if (constraint && !constraints2.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+        constraints2.push(constraint);
     }
-    if (constraints.length === 1)
-      folded.additionalProperties = constraints[0];
-    else if (constraints.length > 1)
-      folded.additionalProperties = { allOf: constraints };
+    if (constraints2.length === 1)
+      folded.additionalProperties = constraints2[0];
+    else if (constraints2.length > 1)
+      folded.additionalProperties = { allOf: constraints2 };
   }
   return folded;
 }
@@ -26433,7 +26751,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
   if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
-  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
+  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
     let identity2;
