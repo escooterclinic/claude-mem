@@ -926,7 +926,9 @@ var init_SettingsDefaultsManager = __esm({
     DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST = "ziczmqtpmaxbornfghye.supabase.co";
     CANONICAL_CLOUD_SYNC_HUB_URL = "https://sync.cmem.ai";
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
-      "xiaomi/mimo-v2-flash:free"
+      "xiaomi/mimo-v2-flash:free",
+      // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
+      "cohere/north-mini-code:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1056,13 +1058,16 @@ var init_SettingsDefaultsManager = __esm({
         // Empty by default, can be set via UI or env
         CLAUDE_MEM_OPENROUTER_API_KEYS: "",
         // Optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
-        // Default OpenRouter model (free tier). The same id is hard-coded in
-        // src/ui/viewer/constants/settings.ts (DEFAULT_SETTINGS) and three times in
-        // openclaw/install.sh (settings defaults, openrouter override, completion
-        // summary); tests/shared/settings-defaults-manager.test.ts keeps them equal.
+        // Default OpenRouter model (free tier). The same id is hard-coded three
+        // times in openclaw/install.sh (settings defaults, openrouter override,
+        // completion summary); tests/shared/settings-defaults-manager.test.ts keeps
+        // them equal, and the hosted server runtime falls back to it through
+        // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        CLAUDE_MEM_OPENROUTER_MODEL: "cohere/north-mini-code:free",
+        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
+        // week before, and two providers serve it.
+        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -2939,6 +2944,13 @@ var init_work_product = __esm({
   }
 });
 
+// src/shared/git-probe-timeout.ts
+var init_git_probe_timeout = __esm({
+  "src/shared/git-probe-timeout.ts"() {
+    "use strict";
+  }
+});
+
 // src/utils/worktree.ts
 var init_worktree = __esm({
   "src/utils/worktree.ts"() {
@@ -2995,6 +3007,7 @@ var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
     init_expand_home();
+    init_git_probe_timeout();
     init_paths();
     init_SettingsDefaultsManager();
     init_logger();
