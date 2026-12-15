@@ -1316,6 +1316,10 @@ var init_SettingsDefaultsManager = __esm({
         // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: "true",
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+        CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
+        // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
+        // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
         // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: "",
@@ -1355,7 +1359,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PRO_FALLBACK_ACTION: "",
         // The gateway's "what to do" for that rejection
         CLAUDE_MEM_PRO_FALLBACK_URL: "",
-        // The gateway's link for that rejection ('' = the cmem.ai/pro renewal link)
+        // The gateway's link for that rejection ('' = the cmem.ai/account renewal link)
         CLAUDE_MEM_PRO_MEMORY_KEY: "",
         // One-shot browser-pairing memory key, staged until provider selection (settings.json is chmod 0600 by the installer)
         CLAUDE_MEM_PRO_MEMORY_BASE_URL: "",
@@ -1444,6 +1448,12 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
         CLAUDE_MEM_HINDSIGHT_API_KEY: "",
         CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
+        // Optional gbrain export: each new observation is written as a page in the
+        // gbrain brain the local `gbrain` command already uses. Off by default.
+        // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+        CLAUDE_MEM_GBRAIN_ENABLED: "false",
+        CLAUDE_MEM_GBRAIN_BIN: "gbrain",
+        CLAUDE_MEM_GBRAIN_SLUG_PREFIX: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1901,30 +1911,39 @@ function redactSensitive(input2, config2) {
     });
     return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
   }
-  const disabled = new Set(config2.disabledBuiltinPatterns ?? []);
+  const disabled = config2.disabledBuiltinPatterns && config2.disabledBuiltinPatterns.length > 0 ? new Set(config2.disabledBuiltinPatterns) : null;
   const counts = {};
   let working = input2;
-  const compiledCustom = [];
-  for (const cp of config2.customPatterns ?? []) {
-    if (!cp.name || cp.name.length === 0) {
-      warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
-      continue;
+  const applyPatterns = (patterns) => {
+    for (let i = 0; i < patterns.length; i++) {
+      const pattern = patterns[i];
+      if (disabled?.has(pattern.name)) continue;
+      if (pattern.prefilter && !pattern.prefilter(working)) continue;
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
     }
-    const regex = compileCustomPattern(cp.name, cp.regex);
-    if (regex) compiledCustom.push({ name: cp.name, regex });
+  };
+  if (config2.customPatterns && config2.customPatterns.length > 0) {
+    for (const cp of config2.customPatterns) {
+      if (!cp.name || cp.name.length === 0) {
+        warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
+        continue;
+      }
+      const regex = compileCustomPattern(cp.name, cp.regex);
+      if (!regex || disabled?.has(cp.name)) continue;
+      regex.lastIndex = 0;
+      working = working.replace(regex, () => {
+        counts[cp.name] = (counts[cp.name] ?? 0) + 1;
+        return `<redacted type='${cp.name}'/>`;
+      });
+    }
   }
-  const allPatterns = [
-    ...compiledCustom,
-    ...BUILTIN_REDACTION_PATTERNS,
-    ...config2.genericEnabled ? GENERIC_REDACTION_PATTERNS : []
-  ];
-  for (const pattern of allPatterns) {
-    if (disabled.has(pattern.name)) continue;
-    pattern.regex.lastIndex = 0;
-    working = working.replace(pattern.regex, () => {
-      counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-      return `<redacted type='${pattern.name}'/>`;
-    });
+  applyPatterns(BUILTIN_COMPILED_PATTERNS);
+  if (config2.genericEnabled) {
+    applyPatterns(GENERIC_COMPILED_PATTERNS);
   }
   if (config2.logMatches && Object.keys(counts).length > 0) {
     logger.debug("REDACT", "patterns matched", void 0, { counts });
@@ -2062,7 +2081,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, PREFILTER_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2089,6 +2108,65 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    PREFILTER_COOKIE = /cookie/i;
+    PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
+    PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+    PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+    PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
+    PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
+    PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
+    PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+    PREFILTER_AUTHORIZATION = /authorization/i;
+    PREFILTER_BEARER = /bearer/i;
+    PREFILTER_BASIC = /basic/i;
+    REDACTION_PREFILTERS = {
+      cookie_header: (t) => PREFILTER_COOKIE.test(t),
+      url_credentials: (t) => t.includes("://") && t.includes("@"),
+      aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
+      aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+      github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
+      openai_key: (t) => t.includes("sk-"),
+      anthropic_key: (t) => t.includes("sk-ant-"),
+      slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      jwt: (t) => t.includes("eyJ"),
+      private_key_pem: (t) => t.includes("PRIVATE KEY"),
+      stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      google_api_key: (t) => t.includes("AIza"),
+      google_oauth_token: (t) => t.includes("ya29."),
+      gitlab_token: (t) => t.includes("glpat-") || t.includes("gldt-") || t.includes("glrt-"),
+      huggingface_token: (t) => t.includes("hf_"),
+      npm_token: (t) => t.includes("npm_"),
+      docker_pat: (t) => t.includes("dckr_pat_"),
+      linear_key: (t) => t.includes("lin_api_"),
+      notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
+      sendgrid_key: (t) => t.includes("SG."),
+      digitalocean_token: (t) => t.includes("_v1_"),
+      shopify_token: (t) => t.includes("shp") && t.includes("_"),
+      pypi_token: (t) => t.includes("pypi-AgE"),
+      databricks_token: (t) => t.includes("dapi"),
+      vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      nvidia_nim_key: (t) => t.includes("nvapi-"),
+      runcrate_key: (t) => t.includes("rc_live_"),
+      groq_key: (t) => t.includes("gsk_"),
+      xai_key: (t) => t.includes("xai-"),
+      perplexity_key: (t) => t.includes("pplx-"),
+      supabase_token: (t) => t.includes("sbp_"),
+      sentry_token: (t) => t.includes("sntry"),
+      grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
+      postman_key: (t) => t.includes("PMAK-"),
+      pulumi_token: (t) => t.includes("pul-"),
+      doppler_token: (t) => t.includes("dp.pt."),
+      heroku_key: (t) => t.includes("HRKU-AA"),
+      atlassian_token: (t) => t.includes("ATATT3"),
+      slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+      discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+      claude_mem_key: (t) => t.includes("cmem_") || t.includes("cm_pro_"),
+      generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+      generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
+      bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
+      basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t)
+    };
     BUILTIN_REDACTION_PATTERNS = [
       // A `Cookie`/`Set-Cookie` header value is a session credential whatever the
       // cookie is named (`Cookie: sessionid=...`, `set-cookie: sid=...`), as printed
@@ -2264,6 +2342,14 @@ var init_redaction = __esm({
       // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
       { name: "basic_auth", regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) }
     ];
+    BUILTIN_COMPILED_PATTERNS = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
+    GENERIC_COMPILED_PATTERNS = GENERIC_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERSIZE_MARKER = "<redacted type='oversize'/>";
     customPatternCache = /* @__PURE__ */ new Map();
@@ -3028,6 +3114,13 @@ var init_work_product = __esm({
   }
 });
 
+// src/shared/project-path.ts
+var init_project_path = __esm({
+  "src/shared/project-path.ts"() {
+    "use strict";
+  }
+});
+
 // src/shared/git-probe-timeout.ts
 var init_git_probe_timeout = __esm({
   "src/shared/git-probe-timeout.ts"() {
@@ -3090,6 +3183,7 @@ var PROJECT_NAME_SOURCE_SETTING, identitySettingsCache;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
+    init_project_path();
     init_expand_home();
     init_git_probe_timeout();
     init_paths();
@@ -4758,15 +4852,12 @@ var init_EnvManager = __esm({
   }
 });
 
-// src/shared/pro-promo.ts
-var PRO_TRIAL_MAX_DAYS, PRO_TRIAL_LABEL, PLAN_USAGE_GAIN_PERCENT, PRO_TRIAL_PITCH;
-var init_pro_promo = __esm({
-  "src/shared/pro-promo.ts"() {
+// src/shared/setup-funnel.ts
+var INTENT_MAX_UPLOAD_BYTES;
+var init_setup_funnel = __esm({
+  "src/shared/setup-funnel.ts"() {
     "use strict";
-    PRO_TRIAL_MAX_DAYS = 30;
-    PRO_TRIAL_LABEL = `${PRO_TRIAL_MAX_DAYS} Day Free Trial`;
-    PLAN_USAGE_GAIN_PERCENT = 100;
-    PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL} — memory runs off-plan. Get up to ${PLAN_USAGE_GAIN_PERCENT}% more usage from your plan`;
+    INTENT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
   }
 });
 
@@ -4785,7 +4876,7 @@ var init_cmem_gateway = __esm({
     init_SettingsDefaultsManager();
     init_settings_document();
     init_hook_io();
-    init_pro_promo();
+    init_setup_funnel();
     init_relayed_text();
   }
 });
@@ -4821,6 +4912,15 @@ import { join as join9 } from "node:path";
 function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = /* @__PURE__ */ new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
   const next = structuredClone(stored ?? emptyGroups());
+  const membersByGroup = /* @__PURE__ */ new Map();
+  for (const [key, groupId] of Object.entries(next.conversations)) {
+    let groupMembers = membersByGroup.get(groupId);
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(groupId, groupMembers);
+    }
+    groupMembers.add(key);
+  }
   for (const [index, decision] of decisions.groups.entries()) {
     const label2 = `groups[${index}]`;
     if (typeof decision.title !== "string" || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label2}.title must be 1–120 characters.`);
@@ -4844,7 +4944,10 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const id = groupIdFor(decision.conversations[0]);
     if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label2}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
-    const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
+    const existingMembers = membersByGroup.get(id);
+    const memberSet = new Set(decision.conversations);
+    if (existingMembers) for (const key of existingMembers) memberSet.add(key);
+    const allMembers = [...memberSet];
     const storedRoot = upgradedGroupRoot(
       next.groups[id]?.projectRoot,
       getProjectRoot(projectOf.get(next.groups[id]?.anchor)),
@@ -4854,17 +4957,24 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const roots = /* @__PURE__ */ new Map();
     for (const key of allMembers) {
       const root = getProjectRoot(projectOf.get(key));
-      if (root == null || rootWasUnknown && root === NO_PROJECT && !decision.conversations.includes(key)) continue;
+      if (root == null || rootWasUnknown && root === NO_PROJECT && !members3.has(key)) continue;
       roots.set(root, [...roots.get(root) ?? [], key]);
     }
     if (typeof storedRoot === "string" && !rootWasUnknown && !roots.has(storedRoot)) roots.set(storedRoot, []);
     if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label2} joins conversations from different projects (${[...roots.keys()].map((root) => root || "no project").join(", ")}); a request stays inside one project root.`);
     const projectRootOfGroup = explicitRoot != null ? explicitRoot.trim() : roots.size ? [...roots.keys()][0] : storedRoot ?? null;
+    let groupMembers = existingMembers;
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(id, groupMembers);
+    }
     for (const key of decision.conversations) {
+      const prevId = next.conversations[key];
+      if (prevId && prevId !== id) membersByGroup.get(prevId)?.delete(key);
       next.conversations[key] = id;
+      groupMembers.add(key);
       if (next.ignored) delete next.ignored[key];
     }
-    const memberSet = new Set(allMembers);
     const keptLinks = (next.groups[id]?.links ?? []).filter((link) => link.conversations.every((key) => memberSet.has(key)));
     const known = new Set(keptLinks.map((link) => JSON.stringify(link)));
     const mergedLinks = [...keptLinks, ...links.filter((link) => !known.has(JSON.stringify(link)))];
@@ -6011,9 +6121,11 @@ function presentStatus(status, recent) {
 
 // src/ui/my-work/src/live/prompt-echo.ts
 var plain = (text6) => text6.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+var withoutLinkTargets = (text6) => text6.replace(/\[([^\]]+)\]\((?:[^)]*\)|[^)\s]*$)/g, "$1");
+var comparedForms = (text6) => [plain(text6), plain(withoutLinkTargets(text6))].filter(Boolean);
 function repeatsOwnerWords(text6, words2) {
-  const wanted = plain(text6.replace(/…$/, ""));
-  return !!wanted && words2.some((said) => plain(said).includes(wanted));
+  const wanted = comparedForms(text6.replace(/…$/, ""));
+  return words2.some((said) => comparedForms(said).some((form) => wanted.some((part) => form.includes(part))));
 }
 
 // src/ui/my-work/src/live/work-view-overview.ts
@@ -6213,9 +6325,10 @@ function toRequest(raw, agents, now, resolveArea) {
     })
   ].filter((source, index, all) => all.findIndex((other) => other.href === source.href) === index);
   const focusAreaId = resolveArea(raw.focusAreaId);
-  const title = generatedTitle ? raw.title.trim() || null : copyReady && copy.title?.trim() ? copy.title.trim() : null;
+  const recordedTitle = !generatedTitle && copy?.state === "unavailable" ? raw.title.trim() || null : null;
+  const title = generatedTitle ? raw.title.trim() || null : copyReady && copy.title?.trim() ? copy.title.trim() : recordedTitle;
   const ownerWords = [raw.original, ...raw.scopeUpdates].map((prompt) => prompt.text ?? "");
-  const titleRepeatsPrompt = !!title && repeatsOwnerWords(title, ownerWords);
+  const titleRepeatsPrompt = !!recordedTitle || !!title && repeatsOwnerWords(title, ownerWords);
   const summary = raw.groupId && recordedReview ? reviewCounts ? recordedReview.summary?.trim() || null : null : copyReady && copy.summary?.trim() ? copy.summary.trim() : null;
   const summaryRepeatsPrompt = !!summary && repeatsOwnerWords(summary, ownerWords);
   const nextRepeatsPrompt = status !== "checked" && recordedNext !== null && repeatsOwnerWords(recordedNext, ownerWords);
