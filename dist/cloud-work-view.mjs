@@ -1169,6 +1169,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: "true",
         CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: "false",
         CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: "true",
+        CLAUDE_MEM_BRANCH_SCOPED_MEMORY: "true",
         CLAUDE_MEM_REINFORCE_ALPHA: "0",
         // ACT-R reinforcement weight for SessionStart ranking. 0 = off (the N most recent observations, unchanged); >0 lets re-confirmed older observations climb into the window
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: "true",

@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## Group chats get their own mode
+
+- **iMessage group chats are recorded in a new `group-chat` mode** (#7248). The iMessage observer used to take notes on a group chat in the coding mode, looking for bug fixes and features. It now records what matters in a conversation: decisions, commitments, requests, plans, ideas, updates and shared links.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, relationships, money troubles, where someone lives, or anything said in confidence.
+  - **A project mode still wins:** a mode set in the project's `.claude-mem.json` is used instead.
+  - **Startup context and a restarted observer keep the chat notes,** so iMessage sessions see their own decisions and commitments.
+- **Context filters only narrow the modes they are written for** (#7248). A type or concept filter written for coding notes, such as `bugfix,decision,discovery`, no longer hides group-chat notes when both kinds are shown together.
+- **A failed session-mode save is tried again** (#7260). If the worker couldn't save which sessions run in a project or GStack mode, the next mode set saves it again instead of waiting for the next real change.
+
+## [17.8.0] - 2026-12-15
+
+## A mode for each project, and GStack mode
+
+- **Each project can record in its own mode** (#7247, brings back #1468 and closes #2037). Put a `.claude-mem.json` file in a repo, such as `{"mode": "code--chill"}`, and sessions in that repo are observed in that mode. Two projects with different modes can run at the same time.
+  - **Pick one with `/set-mode`:** it lists the installed modes and writes the file for you. `install-mode.mjs --project <dir>` installs a mode for one project only.
+  - **Falls back safely:** a missing or broken file means the project uses your global mode, the same as before.
+  - **Startup context follows the project's mode,** including when the worker runs on another computer.
+- **GStack sessions are recorded as GStack work.** When a session runs the GStack preamble, claude-mem switches that session to the new `code--gstack` mode, which keeps code notes and adds GStack's strategy notes. It never overrides a mode the project picked.
+  - **New bundled modes:** `code--gstack`, `gstack` and `gstack--chill`.
+- **A worker restart keeps each session's mode** (#7258). The worker saves which sessions run in a project mode or GStack mode, so a session keeps its mode after a restart.
+- **New endpoint:** `GET /api/modes` lists the installed modes and where each came from.
+- **Known limits:** the viewer's mode chips and the status line still show the global mode.
+
+## [17.7.0] - 2026-12-15
+
+## Memory that follows your git branch
+
+- **Each checkout now sees only its own branch's memories** (#7249, brings back #1246 and #2038). When you work on two branches of the same repo, what claude-mem learned on one no longer shows up in startup context or search on the other until it is merged.
+  - **What gets left out:** only memories learned on commits that sit on another live local branch and are not in your current branch's history. Merged work, work on deleted branches, and anything learned outside git stay visible everywhere.
+  - **Shows everything when it can't tell:** detached HEAD, a shallow clone, an unreadable checkout, or a git error or timeout all fall back to showing every memory.
+  - **Covers startup context, search, timelines and observation search.** The viewer still lists every branch's memories, and each row now shows the branch it was learned on, including rows that arrive live.
+  - **Older memories stay visible.** Only memories saved from this version on carry a branch, so nothing you already have disappears.
+  - **It's on by default.** To turn it off, switch off **Branch-scoped memory** under **Settings → What the next session receives**, or set `CLAUDE_MEM_BRANCH_SCOPED_MEMORY=false`.
+
+## [17.6.0] - 2026-12-14
+
 ## See the conversation behind a memory
 
 - **Search can show the words that led to a memory** (#7250, brings back #1661 and closes #2025). claude-mem now keeps each turn's user and assistant words on your machine, in its own database. When a memory isn't enough, ask for the conversation behind it with the new `get_transcript_segment` tool, or with `POST /api/transcript/segment` on the worker.
