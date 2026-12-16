@@ -282,8 +282,12 @@ const sessionInit = {
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
     const observerClaudeConfigDir = observerConfigDirForHook(settings);
-    const semanticInject =
-      String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true';
+    const privateAntigravityTurn = platformSource === 'antigravity-cli' && PRIVATE_TAG.test(prompt);
+    const semanticQuery = !privateAntigravityTurn && String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true'
+      ? stripMemoryTags(prompt) : '';
+    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && semanticQuery !== '[media prompt]';
+    // Sharing affects reads only. Session ownership and hook timeouts stay host-specific.
+    const semanticSource = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true' ? undefined : platformSource;
 
     const runtime = dependencies.resolveRuntimeContext();
     const sessionInitStartedAt = Date.now();
@@ -304,13 +308,13 @@ const sessionInit = {
             Math.floor(sessionInitTimeoutMs / SESSION_INIT_SERVER_TIMEOUT_DIVISOR),
           ),
         );
-        if (semanticInject && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
+        if (semanticInject) {
           const additionalContext = await fetchServerSemanticContext(
             runtime,
             sessionId,
-            prompt,
+            semanticQuery,
             settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT,
-            platformSource,
+            semanticSource,
             projectContext.allProjects,
             remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
           );
@@ -429,7 +433,7 @@ const sessionInit = {
 
     let additionalContext = '';
 
-    if (semanticInject && prompt && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
+    if (semanticInject) {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
       const semanticTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
       if (semanticTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
@@ -448,7 +452,12 @@ const sessionInit = {
           // Every key this checkout reads, so memory it stored before a re-key
           // (slug, environment, marker) is found too (gate P2-5).
           // The branch head lets the worker leave out other branches' unmerged work (#1246).
-          { q: prompt, project, projects: projectContext.allProjects, limit, format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, platformSource, budgetMs, ...branchHeadBody(settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd)) },
+          {
+            q: semanticQuery, project, projects: projectContext.allProjects, limit,
+            format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, budgetMs,
+            ...(semanticSource ? { platformSource: semanticSource } : {}),
+            ...branchHeadBody(settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd)),
+          },
           semanticOptions,
         );
         if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
@@ -460,7 +469,7 @@ const sessionInit = {
 
     // The transcript watcher records prompts without showing anything to a
     // model, and Windsurf's hook cannot, so neither may use up the session's rules.
-    if (!requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
+    if (!privateAntigravityTurn && !requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
         && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart' && !hostLoadsSavedRules(input, dependencies.readHookEnvironment())) {
       const rules = await fetchMatchingRules({
         q: stripMemoryTags(prompt),
@@ -525,7 +534,7 @@ async function fetchServerSemanticContext(
   sessionId: string,
   prompt: string,
   limit: string | number,
-  platformSource: string,
+  platformSource: string | undefined,
   folderProjects: string[],
   timeoutMs: number,
 ): Promise<string> {
@@ -540,7 +549,7 @@ async function fetchServerSemanticContext(
       projectId: runtime.projectId,
       query: prompt,
       limit: parseSemanticInjectLimit(limit),
-      platformSource,
+      ...(platformSource ? { platformSource } : {}),
       folderProjects,
       contentSessionId: sessionId,
     }, { timeoutMs });

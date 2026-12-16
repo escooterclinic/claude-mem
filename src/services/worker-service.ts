@@ -90,6 +90,7 @@ import { knownMarketplacesPath } from '../npx-cli/utils/paths.js';
 
 export { isPluginDisabledInClaudeSettings } from '../shared/plugin-state.js';
 import { isPluginDisabledInClaudeSettings } from '../shared/plugin-state.js';
+import { claudePluginToggleApplies } from '../shared/claude-plugin-toggle-scope.js';
 import { resolveRuntimeContext } from './hooks/runtime-selector.js';
 import { MediaError } from '../shared/media-contract.js';
 import { BUN_NO_AUTO_INSTALL_FLAG } from '../shared/bun-auto-install.js';
@@ -137,7 +138,7 @@ import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos, formatAdopt
 import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
-import { InitPhaseTracker } from './server/init-phase.js';
+import { INIT_PHASE_STATUS_DETAIL, INIT_PHASE_STATUS_HEADLINE, InitPhaseTracker, readInitPhaseFromHealth } from './server/init-phase.js';
 import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
 import {
@@ -477,12 +478,15 @@ export class WorkerService implements WorkerRef {
       this.sessionEventBroadcaster,
       this.dbManager,
     );
+    this.sessionManager.setCompletionHandler(this.completionHandler);
     this.corpusStore = new CorpusStore();
 
     setIngestContext({
       sessionManager: this.sessionManager,
       dbManager: this.dbManager,
       eventBroadcaster: this.sessionEventBroadcaster,
+      completionHandler: this.completionHandler,
+      hasPendingGeneratorStart: (sessionDbId) => this.sessionRoutes?.hasPendingGeneratorStart(sessionDbId) ?? false,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
     });
 
@@ -2342,15 +2346,12 @@ export async function main() {
     return;
   }
 
-  const hookInitiatedCommands = ['start', 'hook', 'restart', '--daemon'];
-  if ((command === undefined || hookInitiatedCommands.includes(command)) && isPluginDisabledInClaudeSettings()) {
-    // Log the reason instead of exiting silently. Without this line, a disabled
-    // plugin makes the worker refuse every start/hook/--daemon with a bare
-    // exit(0) and no trace — indistinguishable from a crash, and only
-    // discoverable by reverse-engineering the bundle. One INFO line turns
-    // "memory mysteriously stopped" into an obvious cause.
+  // `hook` is gated per host in runHookSubcommand; this covers Claude Code's
+  // own `claude-mem start` (claude-plugin-toggle-scope.ts).
+  if (command !== 'hook' && claudePluginToggleApplies([command]) && isPluginDisabledInClaudeSettings()) {
+    // Log the reason: a bare exit(0) looks like a crash.
     logger.info('SYSTEM', 'Worker not starting: claude-mem is disabled in Claude settings (enabledPlugins["claude-mem@thedotmack"] === false). Re-enable the plugin to resume memory capture.', {
-      command: command ?? '(none)',
+      command,
       configDir: process.env.CLAUDE_CONFIG_DIR || '~/.claude',
     });
     process.exit(0);
@@ -2578,9 +2579,14 @@ export async function main() {
       const explicitWorkerUrl = explicitWorkerUrlOrExit();
       const health = await fetchWorkerHealth(getPlatformTimeout(3000));
       if (health && typeof health.pid === 'number') {
-        console.log('Worker is running');
+        const initPhase = readInitPhaseFromHealth(health);
+        console.log(INIT_PHASE_STATUS_HEADLINE[initPhase.phase]);
         console.log(`  PID: ${health.pid}`);
         console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${workerPortOr(printAndExit)}`);
+        const initDetail = initPhase.phase === 'failed'
+          ? initPhase.message ?? null
+          : INIT_PHASE_STATUS_DETAIL[initPhase.phase];
+        if (initDetail) console.log(`  Status: ${initDetail}`);
         if (typeof health.version === 'string') {
           console.log(`  Version: ${health.version}`);
         }
@@ -3045,6 +3051,10 @@ export interface WorkerHealthSnapshot {
   pid?: unknown;
   version?: unknown;
   uptime?: unknown;
+  /** The worker's own initialization flag: false while the database is still initializing. */
+  initialized?: unknown;
+  /** The worker's InitPhaseState (init-phase.ts); absent on workers that predate it. */
+  initPhase?: unknown;
   dependencies?: DependencyHealthSnapshot;
   /** The probe answer: the queue engine, Redis's status and the per-lane counts, never its address. */
   queue?: {
