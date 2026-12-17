@@ -324,6 +324,8 @@ var init_paths = __esm({
       serverPort: () => join4(DATA_DIR, ".server-beta.port"),
       serverRuntime: () => join4(DATA_DIR, ".server-beta.runtime.json"),
       settings: () => join4(DATA_DIR, "settings.json"),
+      // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+      teamApps: () => join4(DATA_DIR, "teambrain-apps.json"),
       database: () => join4(DATA_DIR, DB_FILENAME),
       // Automatic snapshot target (BackupManager). Nested under backups/auto so
       // the manager's retention sweep never touches the legacy one-off backups
@@ -749,11 +751,27 @@ var init_api_agent_limits = __esm({
   }
 });
 
+// src/shared/worker-url.ts
+var init_worker_url = __esm({
+  "src/shared/worker-url.ts"() {
+    "use strict";
+  }
+});
+
+// src/shared/network-failure.ts
+var init_network_failure = __esm({
+  "src/shared/network-failure.ts"() {
+    "use strict";
+    init_worker_url();
+  }
+});
+
 // src/shared/chat-completions-url.ts
 var init_chat_completions_url = __esm({
   "src/shared/chat-completions-url.ts"() {
     "use strict";
     init_logger();
+    init_network_failure();
   }
 });
 
@@ -1246,6 +1264,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: "0",
         CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: "narrative",
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
+        CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: "",
+        // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_RULES_INJECT_MODE: "file",
@@ -1382,7 +1402,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
         // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
         CLAUDE_MEM_DREX_API_KEY: "",
-        // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+        // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
         CLAUDE_MEM_DREX_MODEL: "drex-latest",
         // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
         CLAUDE_MEM_DREX_BASE_URL: "",
