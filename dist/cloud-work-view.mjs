@@ -952,7 +952,9 @@ var init_SettingsDefaultsManager = __esm({
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
       "xiaomi/mimo-v2-flash:free",
       // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
-      "cohere/north-mini-code:free"
+      "cohere/north-mini-code:free",
+      // Its endpoint list emptied around 2026-12-16 (#7440).
+      "meta/muse-ember-1.1:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1094,9 +1096,9 @@ var init_SettingsDefaultsManager = __esm({
         // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
-        // week before, and two providers serve it.
-        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
+        // Picked 2026-12-18: 0.2% of 71,102 observer turns on it ended in an error
+        // in the week before, the lowest rate of the widely used free models.
+        CLAUDE_MEM_OPENROUTER_MODEL: "nvidia/nemotron-3.5-super-vl:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -1341,6 +1343,7 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
         CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
         // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: "true",
         CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
         // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",

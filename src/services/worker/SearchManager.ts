@@ -6,8 +6,9 @@ import { AppError } from '../server/ErrorHandler.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
-import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
+import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
+import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
 import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
@@ -109,6 +110,10 @@ export class SearchManager {
     return this.sessionStore;
   }
 
+  getReplayEmbeddings(): ReplayEmbeddings | undefined {
+    return this.vectorSearch?.getReplayEmbeddings?.();
+  }
+
   /** Counts a large index in slices, so that other requests do not wait for it. */
   async getMeaningSearchStatus(): Promise<MeaningSearchStatus> {
     await this.vectorSearch?.warm?.();
@@ -165,7 +170,7 @@ export class SearchManager {
 
     const dayMap = new Map<string, TimelineItem[]>();
     for (const item of filteredItems) {
-      const day = formatDate(epochMs(item.epoch));
+      const day = formatDate(item.epoch);
       if (!dayMap.has(day)) {
         dayMap.set(day, []);
       }
@@ -204,7 +209,7 @@ export class SearchManager {
           const title = sess.request || 'Session summary';
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
-          lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(epochMs(item.epoch))})${marker}`);
+          lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(item.epoch)})${marker}`);
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -217,7 +222,7 @@ export class SearchManager {
           const prompt = item.data as UserPromptSearchResult;
           const truncated = prompt.prompt_text.length > 100 ? retainTextHeadTail(prompt.prompt_text, 100, 0).head + '...' : prompt.prompt_text;
 
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(epochMs(item.epoch))})`);
+          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
           lines.push(`> ${truncated}`);
           lines.push('');
         } else if (item.type === 'observation') {
@@ -240,7 +245,7 @@ export class SearchManager {
 
           const icon = ModeManager.getInstance().getTypeIcon(obs.type);
 
-          const time = formatTime(epochMs(item.epoch));
+          const time = formatTime(item.epoch);
           const title = singleLineTitle(obs.title || 'Untitled');
           const tokens = estimateTokens(obs.narrative);
 
@@ -526,6 +531,7 @@ export class SearchManager {
     let prompts: UserPromptSearchResult[] = [];
     let vectorUsed = false;
     const keywordFailures: { category: SearchCategory; message: string }[] = [];
+    let keywordFailureCause: Error | undefined;
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
@@ -674,10 +680,13 @@ export class SearchManager {
           if (viewer) throw cause;
           const message = `Keyword search failed for ${failedCategory}: ${cause.message}`;
           // The exporter can replace an existing archive only after all requested reads succeed.
-          if (format === 'export') throw new AppError(message, 500, 'KEYWORD_SEARCH_FAILED');
+          if (format === 'export') throw Object.assign(new AppError(message, 500, 'KEYWORD_SEARCH_FAILED'), { cause });
           // Deep search has an explicit observation-error result and must
           // distinguish it from an empty observation read eligible for raw search.
-          logger.error('WORKER', message, {}, cause);
+          const slowRead = slowContextReadFields(cause);
+          if (slowRead) logger.warn('WORKER', message, slowRead, cause);
+          else logger.error('WORKER', message, {}, cause);
+          keywordFailureCause ??= cause;
           keywordFailures.push({ category: failedCategory, message });
           return [];
         }
@@ -736,7 +745,7 @@ export class SearchManager {
     const keywordFailed = keywordFailures.length > 0;
     const failureNotice = keywordFailures.map(failure => failure.message).join('\n');
     if (keywordFailed && totalResults === 0 && args.deep !== true && args.deep !== 'true') {
-      throw new AppError(failureNotice, 500, 'KEYWORD_SEARCH_FAILED');
+      throw Object.assign(new AppError(failureNotice, 500, 'KEYWORD_SEARCH_FAILED'), { cause: keywordFailureCause });
     }
 
     if (format === 'json' || format === 'export') {
@@ -791,19 +800,19 @@ export class SearchManager {
       ...observations.map(obs => ({
         type: 'observation' as const,
         data: obs,
-        epoch: obs.created_at_epoch,
+        epoch: epochMs(obs.created_at_epoch),
         created_at: obs.created_at
       })),
       ...sessions.map(sess => ({
         type: 'session' as const,
         data: sess,
-        epoch: sess.created_at_epoch,
+        epoch: epochMs(sess.created_at_epoch),
         created_at: sess.created_at
       })),
       ...prompts.map(prompt => ({
         type: 'prompt' as const,
         data: prompt,
-        epoch: prompt.created_at_epoch,
+        epoch: epochMs(prompt.created_at_epoch),
         created_at: prompt.created_at
       }))
     ];
@@ -1027,7 +1036,7 @@ export class SearchManager {
             isError: true
           };
         }
-        anchorEpoch = sessions[0].created_at_epoch;
+        anchorEpoch = epochMs(sessions[0].created_at_epoch);
         anchorId = `S${sessionNum}`;
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
@@ -1056,9 +1065,9 @@ export class SearchManager {
     }
 
     const items: TimelineItem[] = [
-      ...(timelineData.observations || []).map((obs: any) => ({ type: 'observation' as const, data: obs, epoch: obs.created_at_epoch })),
-      ...(timelineData.sessions || []).map((sess: any) => ({ type: 'session' as const, data: sess, epoch: sess.created_at_epoch })),
-      ...(timelineData.prompts || []).map((prompt: any) => ({ type: 'prompt' as const, data: prompt, epoch: prompt.created_at_epoch }))
+      ...(timelineData.observations || []).map((obs: any) => ({ type: 'observation' as const, data: obs, epoch: epochMs(obs.created_at_epoch) })),
+      ...(timelineData.sessions || []).map((sess: any) => ({ type: 'session' as const, data: sess, epoch: epochMs(sess.created_at_epoch) })),
+      ...(timelineData.prompts || []).map((prompt: any) => ({ type: 'prompt' as const, data: prompt, epoch: epochMs(prompt.created_at_epoch) }))
     ];
     items.sort((a, b) => a.epoch - b.epoch);
     const filteredItems = this.timelineService.filterByDepth(items, anchorId, anchorEpoch, depthBefore, depthAfter);
