@@ -302,6 +302,22 @@ async function run(dir) {
     });
     const page = await context.newPage();
     page.on('pageerror', (err) => issues.push(err.message));
+    // Use the packaged free report with the same flag the panel renderer
+    // writes. Exercise the shipped JS and the actual link without opening it.
+    const popup = readFileSync(join(dir, 'free.html'), 'utf8').replace(
+      /(<script id="data" type="application\/octet-stream">)([^<]+)/,
+      (_, tag, encoded) => {
+        const model = JSON.parse(Buffer.from(encoded, 'base64').toString());
+        assert.equal(model.fromPanel, undefined);
+        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true })).toString('base64');
+      },
+    );
+    await page.setContent(popup);
+    assert.equal(
+      await page.locator('[data-action=cloud][data-cloud=handoff]').getAttribute('href'),
+      'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=wrapped_popup&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026&trial_card=0',
+    );
+    console.log('PASS popup recap links to the attributed no-card trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {
       await page.goto(file(dir, name));
@@ -347,7 +363,8 @@ async function run(dir) {
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
       assert.equal(
         await link.getAttribute('href'),
-        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026',
+        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026' +
+          (name === 'free' || name === 'titles' ? '&trial_card=0' : ''),
       );
       assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');

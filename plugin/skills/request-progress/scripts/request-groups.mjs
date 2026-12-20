@@ -1498,6 +1498,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         CLAUDE_MEM_SEARCH_BY_MEANING: "true",
+        CLAUDE_MEM_SEARCH_HYBRID_FUSION: "true",
+        // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -3518,17 +3520,18 @@ function resolvePatternSymlinks(pattern) {
   const resolvedPrefix = realpathOrSelf(prefix);
   return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
 }
-function globToRegex(pattern) {
+function globToRegex(pattern, ignoreCase) {
   const expanded = expandPattern(pattern);
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "su");
+  return new RegExp(`^${regex}$`, ignoreCase ? "isu" : "su");
 }
 function matchesPattern(pattern, normalizedPath, pathBasename) {
-  const regex = globToRegex(pattern);
+  const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
+  const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, "/").endsWith("/**")) {
-    return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ""));
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ""));
   }
   return false;
 }
@@ -5854,7 +5857,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.15.0";
+  if (true) return "17.16.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {

@@ -6,6 +6,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## Starting a Cloud Sync trial connects this computer in the same step
+
+- **Choosing the free Cloud Sync trial on the setup page now brings this computer along** (#7548 by @thedotmack). Since 17.3.1 the trial opened in a separate tab, and you had to come back to setup and press Connect your device afterwards; most people stopped in between. Now the installer opens the trial with this computer attached: start the trial, type the code the setup page shows when cmem.ai asks, and this computer syncs.
+  - The trial never depends on the connection. If the installer can't attach this computer, or no new tab opens within 15 seconds, the setup page offers the direct trial link as before.
+
+## [17.16.0] - 2026-12-20
+
+## A Cloud Sync status line at the top of every session
+
+- **Every session now opens with one line about Cloud Sync** (#7516 by @thedotmack), where the free-trial pitch used to be. It shows whether sync is on, how many memories and computers you have, and when this computer last synced.
+  - **On a Cloud Sync trial**, the line shows the days left. Without a saved card it links to https://cmem.ai/add-card, where you can add one for $0 today.
+  - **When sync is behind or stuck**, the line says how many records are waiting to upload, or how many need attention.
+  - **Without Cloud Sync**, the line offers a 30-day free trial at https://cmem.ai/try-sync. A stopped plan links to https://cmem.ai/restart-sync.
+  - The line costs your session no wait: claude-mem asks cmem.ai for your plan at most every 15 minutes, in the background, and never asks any other server.
+
+## Search
+
+- **You can now rank relevance search by meaning alone** (#7542 by @LuckVd, reported by @Sceletor in #7538). Turn off Settings → Search → Hybrid fusion (`CLAUDE_MEM_SEARCH_HYBRID_FUSION=false`) when questions worded differently from your memories put the right one below its first place. Fusion with keyword matches stays on by default.
+
+## Auto-update
+
+- **Auto-update works when claude-mem's worker cannot find `npx`** (#7544 by @thedotmack). A worker started by an app or a service can miss Node.js on its PATH. On macOS and Linux the updater now looks where Node.js usually lives (nvm, Volta, fnm, mise, `~/.local/bin`, Homebrew and `/usr/local/bin`). Windows is unchanged.
+
+Thanks to everyone who contributed: @LuckVd and @Sceletor.
+
+## [17.15.2] - 2026-12-20
+
+## Fixes search by meaning on many Intel and AMD computers
+
+- **Search by meaning finds the right memories again on x86 processors without VNNI** (#7543 by @thedotmack, reported by @Sceletor in #7537). Since 17.5.0, these computers gave nearly every memory the same fingerprint, so the right one often did not come up. This affects AMD Ryzen up to the 5000 series and most Intel desktop processors before the 12th generation. Apple Silicon and other ARM computers were not affected.
+  - **Your search index is rebuilt for you** on every Intel and AMD computer, on your own machine and at low priority. It uses no model tokens, and your memories do not change. With a large history it can take a while; until it finishes, some older memories are found by keyword only.
+
+## Auto-update
+
+- **A Mac that goes to sleep during an update no longer has that update cancelled when it wakes** (#7541 by @thedotmack).
+
+## Other fixes
+
+- **The first-memory date in stats is right** for histories that mix older and newer time formats (#7535 by @Boulea7).
+- **Less Git work in repositories with branches Git cannot compare**: Claude-mem waits a minute before asking again (#7539 by @LuckVd).
+
+Thanks to everyone who contributed: @Boulea7, @LuckVd and @Sceletor.
+
+## [17.15.1] - 2026-12-20
+
+## Fixes temp folders that could fill a Windows drive
+
+- **Claude-mem no longer fills the Windows temp folder** (#7533 by @thedotmack, reported by @DamienLaw in #7531). Since 17.14.0, in a large Git repository with unmerged branches, reads could leave `claude-mem-merge-tree-*` folders behind. One computer collected 96 GB in 22 hours. A Git check that ran over its 5-second limit was never fully stopped, so its folder couldn't be deleted, and the next read started another one.
+  - **The leftover folders are deleted for you.** The worker starts removing them 5 minutes after the update. A large backlog can take hours.
+  - A slow check is now stopped completely and not repeated on every read. This also ends the extra disk and processor use.
+
+## New
+
+- **QwenCloud preset for the OpenAI-compatible provider** (#7526 by @kwy404). Pick `qwencloud` and add your key; the address and model are filled in.
+
+## Search and context
+
+- **Titles in Chinese, Japanese and other languages without spaces rank properly** in quick search (#7520 by @JennyMa11).
+- **Transcript search finds words that were split in storage** (#7521 by @Boulea7).
+- **The note shown after compaction keeps long requests with many lines** (#7524 by @Boulea7). This note is off unless you turned it on.
+
+## Excluded projects
+
+- **Windows project paths match whatever their upper and lower case** (#7527 by @kwy404), and **Hermes and OMP follow the same rules as everything else in hosted mode** (#7530 by @thedotmack).
+
+## Your 2026 year in review
+
+- **On macOS, the reminder sits above the message box** (#7525 by @ajsai47).
+- **The free trial link opens on the 30-day trial with no card** (#7528 by @ajsai47), as the recap says.
+- **Anonymous telemetry now counts the reminder, the button that closed it** (#7532 by @ajsai47), **and whether a recap was made** (#7536 by @ajsai47). It never includes your stats, titles or paths, and it follows your [telemetry setting](https://docs.claude-mem.ai/telemetry).
+
+## Integrations
+
+- **OpenCode: shortened tool output keeps whole characters and emoji** (#7523 by @kwy404).
+- **Hermes: the plugin declares every hook it uses**, so it passes the catalog's check (#7529 by @ajsai47).
+- **Hermes recall trial results are published** (#7522 by @ajsai47).
+
+Thanks to everyone who contributed: @ajsai47, @Boulea7, @DamienLaw, @JennyMa11 and @kwy404.
+
+## [17.15.0] - 2026-12-19
+
 ## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
 
 - **Cloud Sync starts as soon as your computer is connected** (#7514 by @thedotmack). Setup said "connected", but the worker only picked up the connection once every remaining setup screen was finished. If you closed the page or the terminal first, nothing synced until the worker next restarted. Now it starts within seconds.

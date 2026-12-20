@@ -1314,6 +1314,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         CLAUDE_MEM_SEARCH_BY_MEANING: "true",
+        CLAUDE_MEM_SEARCH_HYBRID_FUSION: "true",
+        // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
