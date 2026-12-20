@@ -5168,6 +5168,9 @@ function observationMediaFromMetadata(metadataJson) {
   }
 }
 
+// src/services/telemetry/common.ts
+init_logger();
+
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
 init_my_rules();
