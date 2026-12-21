@@ -18,7 +18,9 @@ The recap plays automatically. With reduced motion enabled, you go straight to t
 
 [Watch @thedotmack’s public film](https://claude-mem.ai/2026/thedotmack) to see how a published recap works. Choose **Share** to copy the film link. Running the local command creates your recap on this computer. It does not reserve a username or upload a page.
 
-In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report.
+In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report. **Draft on X** opens the visible caption and public link in a composer. Attach your saved image there if you want it included. Nothing posts automatically.
+
+The private end screen can illustrate a handoff between your top two tools. If you used one tool it shows an example destination. No memories are transferred by watching the recap. A device cannot verify account access on its own. Sign in to check eligibility, connect an existing plan or manage sync. The card-free option is preselected for Wrapped visitors who qualify.
 
 The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner.
 
@@ -47,18 +49,30 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 
 1. Start a new session. Verify the local memory and active-day counts and try
    `/2026` in Claude or `$claude-mem:2026` in Codex. Use a separate fresh profile
-   to test each first impression. Slow counts can defer the invitation to a later session.
-2. On a profile that hasn't opened the recap, check compaction after 24 hours.
+   to test each first impression. For a native panel, the detached helper waits up to 12 seconds for
+   local counts without blocking startup. Text-only hosts keep a short wait.
+2. If a background startup never showed a panel, try the first invitation
+   again at compaction. After a visible welcome, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
-   one per rolling day. A hook message counts even if the floating panel skips a background window.
+   one per rolling day. A temporary reservation prevents concurrent
+   panels. Native delivery counts only a visible panel or a user action.
+   A skipped window releases the reservation. A crashed helper expires after
+   75 seconds. A text-only invitation still counts on fallback hosts.
+   The hook line beside a native panel follows the same schedule, even
+   if the panel never becomes visible.
    After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
    to open the first post on X. Type `/2026` and press Enter for the recap.
    Press Esc to permanently dismiss this campaign for the local profile.
-   You can also click **View recap**, **Support on X** or **×** (permanent dismissal). Check that typing in the host composer
-   still works normally. A panel timeout leaves later reminders eligible.
+   Try the recap button and **×** (permanent dismissal) in each layout. Try **Our year on X** in the dual layout. Check that typing in the host composer
+   still works normally. A visible panel has no countdown. Switching apps or windows hides it.
+   Returning to the original window restores the same invitation. Closing that
+   window retires the panel. The ordinary reminder limits still apply.
 4. Verify the thread opens only on request and never likes or reposts anything.
+   **Our year on X** opens the community story. The end screen invites a
+   voluntary repost next to **Share My Card** while the campaign is live.
+   **Repost on X** opens the same post. The user decides what to share on X.
    Opening X leaves the recap available. A successful nonempty interactive
    recap or dismissal ends reminders across clients sharing this profile.
    The recap command still works after dismissal.
@@ -81,6 +95,12 @@ totals to avoid double counting. Help, dismissal, opening X, CI, `--no-open`
 and reopening the saved HTML do not report runs. Set `DO_NOT_TRACK=1` to
 opt out. No report contents, arguments, paths or error text are sent.
 
+### Comparing invitations
+
+Native installations randomly choose one of two layouts with equal probability on first use. Only the choice is saved locally. Claude and Codex share it in the same profile. The single layout shows **Reveal my 2026** and **×**. The dual layout also shows **Our year on X**. Focusing the shortcut field exposes the X destination before Enter acts. Both layouts preserve the keyboard controls, quiet period, maximum invitation count and permanent dismissal.
+
+For each `wrapped_layout` on `wrapped_2026_popup_shown`, count distinct installations with `outcome=view_recap` divided by distinct installations shown that layout. Compare dismissals, passive closures and X opens separately. Exclude events without a layout. Use the same campaign window for each group. Text fallbacks do not enter the comparison. No account or billing identifier is added to client events.
+
 ### Measuring the 2026 invitation
 
 With [anonymous telemetry](https://docs.claude-mem.ai/telemetry) enabled, the native
@@ -92,7 +112,32 @@ menu are excluded. No memory totals, titles, typed text or paths are included.
 Count distinct anonymous telemetry IDs for reach. Filter the same event by
 `outcome = view_recap` or `outcome = support_x` for button or shortcut use.
 The other outcomes are `dismissed` and `closed`. Opening X does not confirm a
-repost. Opening the private HTML still makes no network request.
+repost. Reopening the saved HTML makes no network requests.
+
+For persistent panels, `wrapped_2026_delivery` with `outcome=visible` also
+reports the first visible frame, once per panel. Returning to the window
+does not add displays. For immediate reach, deduplicate these IDs with
+`wrapped_2026_popup_shown` IDs. Do not add the two event counts. Only the
+latter supplies final outcomes after an action or window closure.
+
+For builds with `delivery_version=v2`, take the union of this event and
+`wrapped_2026_delivery` to count distinct installations reporting an invitation
+check. The latter records reasons such as cooldown, no foreground window,
+text fallback or empty history. Repeated early skips for the same profile,
+host, command, trigger and reason are limited to one per 24 hours. An install
+can report a skip and later see the invitation. Never sum those groups.
+Checks exclude filtered projects and opt-outs. A check alone does not
+establish eligibility. Installer completions use a different ID from
+worker updates and popups. Keep those counts separate.
+
+When telemetry is explicitly enabled, the automatically opened local preview
+can report `wrapped_2026_action` once per action for up to three minutes.
+`film_finished` means the story reached its end. Skipping straight to the
+cards can record `cards_seen` alone. A download or Cloud Sync click only
+records intent. Reopen the saved report to replay it offline after the
+temporary preview file expires.
+
+Deploy the website redirects for `/2026/sync` and `/2026/sync/popup` before releasing this client. The saved HTML uses these plain URLs. With explicit live telemetry, `cloud_cta_seen` and `trial_offer_seen` require at least half the corresponding button to enter the visible viewport. The latter covers only the explicit trial offer. `trial_offer_clicked` is a subset of `cloud_clicked`. `x_draft_clicked` records a request to open the X composer. None of these actions confirms an external conversion.
 
 A recap opened from the panel carries the fixed checkout label
 `trial_entry=wrapped_popup`. Count distinct accounts on the server's

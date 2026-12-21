@@ -1260,7 +1260,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: "[]",
         // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
         CLAUDE_MEM_SEMANTIC_INJECT: "false",
-        // Inject relevant past observations on every UserPromptSubmit (experimental, disabled by default)
+        // Inject relevant past observations into prompts: 'true' = every prompt, 'auto' = only prompts that refer to earlier work, 'false' = none
         CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: "5",
         // Top-N most relevant observations to inject per prompt
         CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: "0",
@@ -6067,6 +6067,7 @@ function toFocusModel(raw, minedAreas, minedAsks) {
 var STALE_AFTER_MS = 6 * 60 * 60 * 1e3;
 var NEEDS_YOU_VALUES = ["needs-you", "needs-input", "waiting-on-user", "awaiting-approval", "needs-approval"];
 var NEEDS_REVIEW_VALUES = ["needs-review", "review", "in-review", "awaiting-review", "ready-for-review"];
+var DONE_ITEM_VALUES = ["done", "completed"];
 var COMPLETE_LIFECYCLE_VALUES = ["done", "completed", "complete"];
 var SHIPPED_LIFECYCLE_VALUES = ["shipped", "delivered"];
 function normalizeRecordedStatus(value) {
@@ -6075,14 +6076,17 @@ function normalizeRecordedStatus(value) {
   if (NEEDS_REVIEW_VALUES.includes(status)) return "needs-review";
   return status;
 }
+function isCompletedItemStatus(value) {
+  return DONE_ITEM_VALUES.includes(normalizeRecordedStatus(value));
+}
 function statusFor(rawItems, now) {
   const items = rawItems.map((item) => item.judgedStatus ? { ...item, status: item.judgedStatus } : item);
   const states = items.map((item) => normalizeRecordedStatus(item.status));
   if (states.includes("needs-you")) return "needs-you";
   if (states.includes("needs-review")) return "needs-review";
   if (states.some((state) => ["blocked", "failed"].includes(state))) return "blocked";
-  if (items.length && items.every((item) => item.kind === "work-state" && ["done", "completed"].includes(item.status))) return "done";
-  if (items.length && items.every((item) => item.kind === "work-state" && item.status === "dropped")) return "closed";
+  if (items.length && items.every((item, index) => item.kind === "work-state" && DONE_ITEM_VALUES.includes(states[index]))) return "done";
+  if (items.length && items.every((item, index) => item.kind === "work-state" && states[index] === "dropped")) return "closed";
   const updated = Math.max(0, ...items.map((item) => item.lastUpdateEpoch || 0));
   if (now - updated > STALE_AFTER_MS) return "quiet";
   if (states.some((state) => ["doing", "in-progress", "active", "running", "open"].includes(state))) return "in-progress";
@@ -6408,7 +6412,7 @@ function toRequest(raw, agents, now, resolveArea) {
     // A title or name that is not recorded is null, which the request page words (never English text as data).
     workstreams: raw.workstreams.map((stream) => ({
       title: cleanText(copy?.workstreams?.find((entry) => entry.id === stream.id)?.title, 115) || null,
-      tasks: stream.items.filter((item) => item.kind === "work-state").map((item) => ({ name: cleanText(item.title, 160) || null, done: ["done", "completed"].includes(item.status) }))
+      tasks: stream.items.filter((item) => item.kind === "work-state").map((item) => ({ name: cleanText(item.title, 160) || null, done: isCompletedItemStatus(item.status) }))
     })),
     granular: raw.activity.map((activity) => ({
       kind: activity.kind === "observation" ? "memory" : "work",

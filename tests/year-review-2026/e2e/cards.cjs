@@ -95,9 +95,15 @@ async function exportsFor(page, dest, save = false) {
     assert.match(caption, /\?\nhttps:\/\/cmem\.ai\/2026$/);
     assert.doesNotMatch(caption, forbidden);
     assert.doesNotMatch(caption, /Cloud Sync|trial|Codex|Grok Build|file:\/\/|\?r=/i);
-    if (card === 'identity') assert.match(caption, /^I’m The .+\. What are you\?/);
+    if (card === 'identity') assert.match(caption, /^I’m The .+\. 240 memories in 2026\. What did you build\?/);
     if (card === 'run') assert.match(caption, /streak was 60 days/);
     if (card === 'year') assert.match(caption, /240 memories/);
+    await page.evaluate(() => { window.open = (...args) => { window.draft = args; }; });
+    await page.getByRole('button', { name: 'Draft on X ↗' }).click();
+    const [url, target, features] = await page.evaluate(() => window.draft);
+    assert.equal(url, 'https://x.com/intent/tweet?text=' + encodeURIComponent(caption));
+    assert.equal(target, '_blank');
+    assert.equal(features, 'noopener,noreferrer');
     captions.add(caption);
     await page.click('#suggested-caption button');
     assert.equal(await page.evaluate(() => window.copies.at(-1)), caption);
@@ -304,19 +310,57 @@ async function run(dir) {
     page.on('pageerror', (err) => issues.push(err.message));
     // Use the packaged free report with the same flag the panel renderer
     // writes. Exercise the shipped JS and the actual link without opening it.
+    const post = 'https://x.com/Claude_Memory/status/123456789';
     const popup = readFileSync(join(dir, 'free.html'), 'utf8').replace(
       /(<script id="data" type="application\/octet-stream">)([^<]+)/,
       (_, tag, encoded) => {
         const model = JSON.parse(Buffer.from(encoded, 'base64').toString());
         assert.equal(model.fromPanel, undefined);
-        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true })).toString('base64');
+        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true, post, postExpiry: Date.now() + 60000 })).toString('base64');
       },
     );
     await page.setContent(popup);
     assert.equal(
       await page.locator('[data-action=cloud][data-cloud=handoff]').getAttribute('href'),
-      'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=wrapped_popup&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026&trial_card=0',
+      'https://cmem.ai/2026/sync/popup',
     );
+    const thread = page.locator('.support-post');
+    assert.equal(await thread.innerText(), 'Repost on X ↗');
+    assert.equal(await thread.getAttribute('href'), post);
+    assert.equal(await thread.getAttribute('rel'), 'noopener noreferrer');
+    assert.match(await page.locator('.repost-note').innerText(), /open source/);
+    assert.equal(await page.locator('.recap-actions .secondary').count(), 2);
+    await layout(page);
+    await page.screenshot({ path: join(screens, 'popup-offer.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await layout(page);
+    assert.equal(await thread.isVisible(), true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const measured = await context.newPage();
+    await measured.evaluate(() => {
+      window.actions = [];
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      window.fetch = async url => { window.actions.push(url.split('/').pop()); };
+    });
+    const live = popup.replace('</head>', '<meta name="local-actions" content="http://127.0.0.1:1/local" data-until="' + (Date.now() + 60000) + '"></head>');
+    await measured.setContent(live);
+    // Install after setContent replaces the document. Never navigate to checkout in this test.
+    await measured.evaluate(() => {
+      document.addEventListener('click', event => { if (event.target.closest('a')) event.preventDefault(); }, true);
+    });
+    await measured.waitForFunction(() => window.actions.includes('cards_seen'));
+    await measured.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await measured.evaluate(() => window.actions.includes('trial_offer_seen')), false);
+    await measured.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await measured.waitForFunction(() => window.actions.includes('trial_offer_seen'));
+    await measured.locator('[data-cloud=handoff]').click();
+    await measured.locator('[data-cloud=handoff]').click();
+    assert.deepEqual(await measured.evaluate(() => window.actions.sort()),
+      ['cards_seen', 'cloud_clicked', 'cloud_cta_seen', 'trial_offer_clicked', 'trial_offer_seen']);
+    await measured.close();
     console.log('PASS popup recap links to the attributed no-card trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {
@@ -334,7 +378,7 @@ async function run(dir) {
       }
       if (name === 'titles' || name === 'free') {
         assert.equal(await page.locator('#offer-title').textContent(), 'Bring your memory everywhere.');
-        assert.match(text, /Pick up where you left off,\s+whichever AI agent you open next\./);
+        assert.match(text, /Make a decision in Codex\. Pick up in Grok Build/);
         assert.match(await page.locator('.score').innerText(), /240 memories/);
         assert.doesNotMatch(text, /across computers/i);
         assert.match(text, /Start my free 30-day trial/);
@@ -355,7 +399,7 @@ async function run(dir) {
       else assert.equal(await page.locator('.sync-context').count(), 0);
       assert.equal(await page.locator('.carry a').count(), 1);
       if (name === 'connected') assert.match(text, /This computer has synced a memory/);
-      if (name === 'trial') assert.match(text, /Connect this computer/);
+      if (name === 'trial') assert.match(text, /Connect another agent/);
       if (name === 'trial' || name === 'connected' || name === 'waiting') {
         assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|Bring your memory everywhere/);
         assert.equal(await page.locator('[data-action=export].primary').count(), 1);
@@ -363,8 +407,7 @@ async function run(dir) {
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
       assert.equal(
         await link.getAttribute('href'),
-        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026' +
-          (name === 'free' || name === 'titles' ? '&trial_card=0' : ''),
+        'https://cmem.ai/2026/sync',
       );
       assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');

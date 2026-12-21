@@ -1,5 +1,19 @@
 (() => {
   'use strict';
+  // No sink in the saved file. The live receiver accepts only named actions,
+  // never a report, URL, source text, image, selection, or account state.
+  const receiver = document.querySelector('meta[name="local-actions"]');
+  const local = receiver?.content;
+  const expires = Number(receiver?.dataset.until);
+  const reported = new Set();
+  function countAction(name) {
+    if (!local || !(Date.now() < expires) || reported.has(name)) return;
+    reported.add(name);
+    try {
+      fetch(local + '/' + name, {method: 'POST', mode: 'cors', credentials: 'omit',
+        referrerPolicy: 'no-referrer', redirect: 'error', keepalive: true}).catch(() => {});
+    } catch { /* Analytics cannot block a user action. */ }
+  }
   const el = (id) => document.getElementById(id);
   const data = JSON.parse(
     new TextDecoder().decode(Uint8Array.from(atob(el('data').textContent), (c) => c.charCodeAt(0))),
@@ -97,7 +111,7 @@
     film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
     const summary = [plural(v.total, 'memory', 'memories'), plural(v.active, 'active day'), plural(v.sessions, 'session')].join(' · ');
-    const trial = !dismissed && !data.sample && data.cloud === 'offer';
+    const trial = !dismissed && !data.sample && ['offer', 'options'].includes(data.cloud);
     const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, data.fromPanel);
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
@@ -109,9 +123,13 @@
     const row = story.querySelector('.recap-actions');
     row.querySelector('button').setAttribute('aria-haspopup', 'dialog');
     if (!data.sample && data.post && Date.now() < data.postExpiry) {
+      const thanks = document.createElement('p');
+      thanks.className = 'repost-note';
+      thanks.textContent = 'Claude-Mem is open source. If it helped you this year, a repost helps another builder find it. 🧡';
+      row.before(thanks);
       const support = document.createElement('a');
       support.className = 'action support-post ' + (trial ? 'secondary' : 'primary');
-      support.textContent = 'Support on X';
+      support.textContent = 'Repost on X ↗';
       support.href = data.post;
       support.target = '_blank';
       support.rel = 'noopener noreferrer';
@@ -134,6 +152,27 @@
     const focus = player.contains(document.activeElement);
     player.hidden = true;
     stage.hidden = false;
+    if (v.total) countAction('cards_seen');
+    // A generated file or a skipped film does not prove the CTA entered the viewport.
+    const cta = stage.querySelector('[data-cloud="handoff"]');
+    if (local && cta && !data.sample && 'IntersectionObserver' in window) {
+      const recheck = () => {
+        if (!document.hidden) {
+          observer.unobserve(cta);
+          observer.observe(cta);
+        }
+      };
+      const observer = new IntersectionObserver(entries => {
+        const entry = entries[entries.length - 1];
+        if (entry.intersectionRatio < 0.5 || document.hidden || !cta.isConnected) return;
+        countAction('cloud_cta_seen');
+        if (data.cloud === 'offer') countAction('trial_offer_seen');
+        observer.disconnect();
+        document.removeEventListener('visibilitychange', recheck);
+      }, { threshold: 0.5 });
+      document.addEventListener('visibilitychange', recheck);
+      observer.observe(cta);
+    }
     if (focus) el('scene').focus({ preventScroll: true });
     if (v.total) el('live').textContent = cardDescription();
   }
@@ -158,6 +197,7 @@
     if (lastTick !== null) elapsed += (now - lastTick) / 1000;
     lastTick = now;
     if (elapsed >= duration) {
+      countAction('film_finished');
       present();
       return;
     }
@@ -207,6 +247,11 @@
   });
 
   stage.addEventListener('click', (event) => {
+    if (event.target.closest('.support-post')) countAction('support_x');
+    if (event.target.closest('[data-cloud="handoff"]')) {
+      countAction('cloud_clicked');
+      if (data.cloud === 'offer') countAction('trial_offer_clicked');
+    }
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
       el('story').querySelector('.carry').remove();
@@ -215,7 +260,10 @@
       row.querySelector('button').focus({ preventScroll: true });
       return;
     }
-    if (event.target.closest('[data-action=export]')) openExport();
+    if (event.target.closest('[data-action=export]')) {
+      openExport();
+      countAction('picker_opened');
+    }
   });
 
   function show(key, title, html) {
@@ -264,7 +312,7 @@
     </div>
     <div id="image-preview"></div>
     <div id="suggested-caption"></div>
-    <p class="fine">Sharing sends only the image you see here. Copy the caption separately if you like.</p>`,
+    <p class="fine">Share sends only the image. Draft on X opens the caption above. Attach the saved PNG before posting.</p>`,
     );
     preview();
   }
@@ -310,12 +358,12 @@
   function captionForCard(view, kind) {
     const line = {
       identity: view.hasStyle
-        ? 'I’m ' + view.hero.label + '. What are you?'
+        ? 'I’m ' + view.hero.label + '. ' + plural(view.total, 'memory', 'memories') + ' in 2026. What did you build?'
         : 'My 2026 in code, remembered. What does your card say?',
       run: view.streak.length > 1
         ? 'My longest Claude-Mem streak was ' + plural(view.streak.length, 'day') + '. What was yours?'
         : 'My busiest day had ' + plural(view.peak.count, 'memory', 'memories') + '. What was yours?',
-      year: 'Claude-Mem saved ' + plural(view.total, 'memory', 'memories') + ' for me in 2026. How about you?',
+      year: plural(view.active, 'active day') + '. ' + plural(view.total, 'memory', 'memories') + '. One year with Claude-Mem. Can you beat that?',
     };
     const caption = document.createElement('p');
     caption.id = 'card-caption';
@@ -339,7 +387,21 @@
         status.textContent = 'Copy the selected caption manually.';
       }
     };
-    el('suggested-caption').replaceChildren(caption, copy, status);
+    const box = el('suggested-caption');
+    box.replaceChildren(caption, copy, status);
+    if (!view.sample) {
+      const draft = document.createElement('button');
+      draft.className = 'quiet';
+      draft.textContent = 'Draft on X ↗';
+      draft.setAttribute('aria-describedby', caption.id);
+      draft.onclick = () => {
+        // Only an explicit click sends the visible public caption to X.
+        window.open('https://x.com/intent/tweet?text=' + encodeURIComponent(caption.textContent),
+          '_blank', 'noopener,noreferrer');
+        countAction('x_draft_clicked');
+      };
+      box.insertBefore(draft, status);
+    }
   }
 
   // Prepare the exact visible PNG before the click. Web Share and clipboard
@@ -356,6 +418,7 @@
       note.textContent = 'This browser blocked PNG export. Try opening the file in a current browser.';
       return;
     }
+    link.addEventListener('click', () => countAction('download_clicked'));
     actions.append(link);
     const copy = navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
     const share = navigator.share && navigator.canShare;
@@ -386,9 +449,10 @@
       button.disabled = true;
       note.textContent = '';
       try {
-        if (native) await navigator.share(payload);
+        if (native) { await navigator.share(payload); countAction('share_completed'); }
         else {
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+          countAction('image_copied');
           note.textContent = 'Card copied. Paste it into a post or chat.';
         }
       } catch (error) {

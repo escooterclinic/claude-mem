@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WorkViewRoutes } from '../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { runBrowserSetup } from '../../src/npx-cli/install/browser-setup.js';
+import { endSetupSession, startSetupSession } from '../../src/shared/setup-state.js';
 
 const FIXTURE_HOME = join(import.meta.dir, '..', 'fixtures', 'prompt-import', 'home');
 const scratchRoot = join(import.meta.dir, '..', '..', '.scratch', 'test-runs');
@@ -22,10 +23,13 @@ afterEach(async () => {
   routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   rmSync(statePath, { force: true });
+  endSetupSession(statePath);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 async function start(port = 0) {
+  // install.ts starts this session before runBrowserSetup; the checkout route reads it to know an installer is alive.
+  startSetupSession(statePath);
   routes = new WorkViewRoutes({
     databasePath: join(FIXTURE_HOME, 'no-work-state.db'), reviewPath: ':memory:', pollIntervalMs: 20,
     humanCopy: null, ledgerDir: null, setupScan: null, setupStatePath: statePath, settingsPath: join(dir, 'settings.json'),
@@ -68,6 +72,39 @@ describe('installer checkout loop', () => {
     expect((await setup).checkoutPaid).toBe(true);
     expect(opens).toBe(1);
   });
+
+  // Retry setup sends resume, then the same choice. The restarted installer may read the state before or after that choice.
+  for (const choiceFirst of [true, false]) {
+    for (const left of ['waiting', 'failed'] as const) {
+      it(`Retry setup opens a checkout the closed terminal left ${left}, with the choice ${choiceFirst ? 'before' : 'after'} the restarted installer`, async () => {
+        await start();
+        const send = async (path: string, body: object) => expect((await fetch(`${origin}${path}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
+        })).status).toBe(200);
+        const choose = () => send('/api/setup/choice', { branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', openCheckout: true });
+        await send('/api/setup/installer', { stage: 'waiting-for-choice' });
+        await choose();
+        await send('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: left });
+        endSetupSession(statePath);
+        await send('/api/setup/checkout', {});
+        expect(await state()).toMatchObject({ installer: { stage: 'failed' }, checkout: null });
+
+        if (choiceFirst) await choose();
+        startSetupSession(statePath);
+        let opens = 0;
+        const setup = runBrowserSetup({
+          workerBaseUrl: origin, openBrowser: () => {}, log: { info: () => {}, warn: () => {} }, pollIntervalMs: 5, resume: true,
+          applyChoice: async () => 'go-awaiting-checkout',
+          checkout: { run: async () => { opens++; return true; }, reopen: () => {} },
+        });
+        if (!choiceFirst) { await until(current => current.installer?.stage === 'go-awaiting-checkout'); await choose(); }
+        await until(current => current.checkout?.state === 'paid');
+        expect((await page('/api/setup/complete')).status).toBe(200);
+        expect((await setup).checkoutPaid).toBe(true);
+        expect(opens).toBe(1);
+      });
+    }
+  }
 
   it('opens checkout per request, reopens on a repeat while open, reports failed, then paid', async () => {
     await start();
