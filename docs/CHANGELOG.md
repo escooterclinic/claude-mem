@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Follow a question back to the evidence
+
+- **MemSearch can reuse what it learns from a follow-up.** Start with search, timeline and selected observations as usual. If a deployment note says a rollout succeeded but leaves out which service timed out, ask for a local re-observation. The focused TITANS observer checks existing notes and can revisit the relevant archived text, including turns that never produced a note. It searches the combined findings again and reports which saved notes it considered, which events it revisited and which findings it added. (#7625)
+- **Keep the new evidence when you choose.** Preview `reobserve_transcript` to see the scope and maximum model calls. Applying the request uses an installed local Ollama model. Save supported findings explicitly with `save_meta_observation` or the CLI’s `observer dream --dynamic --apply --save`. The local index keeps earlier notes alongside the additions. A later question can combine saved actions and quantities from the same source without sending the original event text to the model again.
+- **Check the citations before relying on a total.** The worker checks new quotes against archived text and computes sums from cited quantities. Partial or resumed pages yield no whole-series answer. Coverage is limited to the permitted archive, and deciding whether two accounts describe the same event still takes judgment. [How local re-observation works](https://github.com/thedotmack/claude-mem/blob/v17.18.0/docs/architecture/layer-3-replay.md#reusing-evidence-after-a-clarification)
+
+### More reliable history and knowledge exports
+
+- Session batches and memory exports now put the newest sessions first even when older records use seconds and newer records use milliseconds. (#7604 by @dark13b)
+- Request progress orders older prompts correctly, displays their actual dates and can find those prompts when checking the evidence for a request. (#7617 by @LuckVd)
+- Knowledge corpora retain files read or changed when an observation stored a single path as plain text or a JSON string. (#7618 by @HEOJUNFO)
+
+## [17.17.0] - 2026-12-20
+
 ### Your year in review, at your pace
 
 - **Come back to Wrapped when you are ready.** The native invitation in supported Claude and Codex windows stays open without a countdown. Switch windows to hide it and return to the same window to bring it back. Press Esc or click × to dismiss reminders for this profile. The recap command remains available. If startup could not show a panel, a later startup or compaction can try again. Text-only hosts keep the scheduled message. (#7559, #7561, #7592)

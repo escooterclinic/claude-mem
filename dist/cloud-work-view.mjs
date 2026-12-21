@@ -4739,6 +4739,19 @@ var init_my_focus = __esm({
   }
 });
 
+// src/services/telemetry/common.ts
+function asMs(col) {
+  return `CASE WHEN ${col} < ${MILLIS_EPOCH_FLOOR} THEN ${col} * 1000 ELSE ${col} END`;
+}
+var MILLIS_EPOCH_FLOOR;
+var init_common = __esm({
+  "src/services/telemetry/common.ts"() {
+    "use strict";
+    init_logger();
+    MILLIS_EPOCH_FLOOR = 1e12;
+  }
+});
+
 // src/shared/gemini-error-details.ts
 var init_gemini_error_details = __esm({
   "src/shared/gemini-error-details.ts"() {
@@ -5044,7 +5057,7 @@ function openSuggestions(ledger) {
     at: suggestion.at ?? null
   }));
 }
-var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, emptyGroups, textTarget, SUB_FOCUS_AREA_MIN_REQUESTS, REFRESH_CLI_READ_COMMANDS;
+var DATA_DIR2, LEDGER_DIR, LINK_KINDS, iso2, groupIdFor, SESSION_COLUMNS, emptyGroups, textTarget, SUB_FOCUS_AREA_MIN_REQUESTS, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -5059,6 +5072,7 @@ var init_request_groups = __esm({
     init_rule_files();
     init_my_rules();
     init_progress_states();
+    init_common();
     init_atomic_json();
     init_data_dir();
     init_request_projection();
@@ -5067,6 +5081,7 @@ var init_request_groups = __esm({
     LINK_KINDS = ["shared-work-list", "shared-request-id", "agent-judgment", "judge"];
     iso2 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
     groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
+    SESSION_COLUMNS = `SELECT id, platform_source, content_session_id, project, user_prompt, ${asMs("started_at_epoch")} AS started_at_epoch FROM sdk_sessions`;
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     textTarget = (max) => Math.floor(max * 0.75 / 10) * 10;
     SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
@@ -5170,8 +5185,8 @@ function observationMediaFromMetadata(metadataJson) {
   }
 }
 
-// src/services/telemetry/common.ts
-init_logger();
+// src/services/work-view/agent-view.mjs
+init_common();
 
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
