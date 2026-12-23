@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import panelFailures from '../../plugin/skills/2026/scripts/panel-failures.json';
+import statsFailures from '../../plugin/skills/2026/scripts/stats-failures.json';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
@@ -29,17 +31,24 @@ export function wrappedTelemetryPermitted() {
   } catch { return false; }
 }
 
-type NativePanel = (args: string[], onResult: (result: string, layout?: string) => boolean) => void | string | Promise<string>;
+type NativePanel = (
+  args: string[],
+  onResult: (result: string, layout?: string) => boolean,
+  onFailure: (category: string) => void,
+) => void | string | Promise<string>;
 
 // Keep reason values closed. No native output, command lines, profile
 // paths, per-session IDs or counts cross this boundary.
 const checkResults = new Set([
   'no_database', 'stopped', 'cooldown', 'not_due', 'text_only', 'text_pending',
+  'fallback_offered', 'context_full',
   'in_flight', 'stats_pending', 'stats_failed', 'empty', 'unavailable',
   'suppressed', 'not_visible', 'no_window', 'not_foreground', 'helper_failed', 'superseded',
 ]);
+const failureCategories = new Set(Object.values(panelFailures));
+const statsCategories = new Set(Object.keys(statsFailures));
 
-export async function reportDelivery(args: string[], reason: unknown) {
+export async function reportDelivery(args: string[], reason: unknown, category?: unknown) {
   const [host, command, , , compact] = args;
   if (!wrappedTelemetryPermitted() || typeof reason !== 'string' ||
       !checkResults.has(reason) || !['/2026', '$claude-mem:2026'].includes(command)) return;
@@ -57,6 +66,9 @@ export async function reportDelivery(args: string[], reason: unknown) {
   if (!wrappedTelemetryPermitted()) return;
   await captureCliEvent('wrapped_2026_delivery', {
     ...panelProperties(host, command, compact), outcome: reason,
+    ...(typeof category === 'string' && ((reason === 'helper_failed' && failureCategories.has(category)) ||
+      (reason === 'stats_failed' && statsCategories.has(category)))
+      ? { error_category: category } : {}),
   }, { bypassVolume: true });
 }
 
@@ -81,6 +93,7 @@ export async function runWrappedPanel(
   let delivery: Promise<void> | undefined;
   let impression: Promise<void> | undefined;
   let reason: unknown;
+  let category: unknown;
   try {
     reason = await show(args, (result, layout) => {
       // Record reach immediately for long-lived invitations. Keep this
@@ -99,9 +112,9 @@ export async function runWrappedPanel(
         ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
       }, { bypassVolume: true });
       return true;
-    });
+    }, failure => { category = failure; });
   } catch { reason = 'unavailable'; }
   if (impression) await impression;
   if (delivery) await delivery;
-  else if (consent && args[5] === 'prepare') await reportDelivery(args, reason);
+  else if (consent && !impression && args[5] === 'prepare') await reportDelivery(args, reason, category);
 }

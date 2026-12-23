@@ -22,10 +22,16 @@ const chineseWorkStateRule = [
   '用 claude-mem 的 work_state_write 代替内置待办工具，统一管理待办清单并跟踪进展。未完成的事项会在会话开始时显示。',
   '- 每份待办清单或每个跟踪对象各用一个列表：work_state_write(list="<name>", fields={...})',
   '- 待办事项：{"task": "<name>", "status": "todo"|"doing"|"done"|"dropped", ...details}',
+  '- 关闭事项：使用完全一致的 task 原文，或 work_state_read 显示的 id：{"close_task_id": <id>}',
   '- 状态：{"<key>": <value>}（以最新值为准，null 清除键，"status": "done" 关闭列表）',
   '- 工作成果（PR、演示文稿、页面、图片、报告）：附上 {"work_product": "https://…" 或 "/absolute/file"}，或 JSON 数组字符串 "[{\\"title\\": \\"<name>\\", \\"url\\": \\"https://…\\"}]"',
   '- 交付物：结束前写好用户要求的文件并以 work_product 附上。停止时，claude-mem 会将这些文件以及你在源码树外写入的演示文稿、文档、页面、图片或电子表格复制到 ~/.claude-mem/deliverables/<project>/，并在 My Work 中提供链接。',
   '- 读取所有列表（包括已关闭的列表）：work_state_read(includeClosed=true)',
+].join('\n');
+
+const chineseRepoIndexTraceRule = [
+  '# 本地代码索引追踪',
+  '当 repo_index_trace 可用时，在已登记仓库中先调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（若文件标注为已变更或片段标注为已截断，请读取磁盘上的剩余内容后再修改）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
 ].join('\n');
 
 /**
@@ -44,10 +50,16 @@ export const WORK_STATE_RULE = [
   "Use claude-mem's work_state_write as your canonical to-do list (instead of built-in to-do tools) and to track ongoing state; open items appear at session start.",
   '- One list per to-do list or tracked thing: work_state_write(list="<name>", fields={...})',
   '- To-do item: {"task": "<name>", "status": "todo"|"doing"|"done"|"dropped", ...details}',
+  '- Close a task with its exact task string, or by the id work_state_read shows: {"close_task_id": <id>}',
   '- State: {"<key>": <value>} (latest value wins; null clears a key; "status": "done" closes the list)',
   '- Work products (PR, deck, page, image, report): attach {"work_product": "https://…" or "/absolute/file"}, or a JSON array string "[{\\"title\\": \\"<name>\\", \\"url\\": \\"https://…\\"}]"',
   '- Deliverables: write requested files and attach as work_product before finishing; on stop, claude-mem copies them (and any deck, document, page, image or spreadsheet you wrote outside the source tree) to ~/.claude-mem/deliverables/<project>/ and links them in My Work.',
   '- Read all lists including closed: work_state_read(includeClosed=true)',
+].join('\n');
+
+export const REPO_INDEX_TRACE_RULE = [
+  '# Local repo trace',
+  'When repo_index_trace is available in an enrolled checkout, call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read files flagged as drifted, or read omitted lines when a snippet is marked truncated). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
 ].join('\n');
 
 /**
@@ -70,10 +82,13 @@ export function mcpServerInstructions(options: {
   language?: string;
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
+  repoIndexEnabled?: boolean;
 }): string {
   const workStateRule = options.language === 'zh' ? chineseWorkStateRule : WORK_STATE_RULE;
+  const repoIndexRule = options.language === 'zh' ? chineseRepoIndexTraceRule : REPO_INDEX_TRACE_RULE;
   return [
     options.workStateEnabled ? workStateRule : '',
     options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime, options.language) : '',
+    options.runtime === 'worker' && options.repoIndexEnabled ? repoIndexRule : '',
   ].filter(Boolean).join('\n\n');
 }

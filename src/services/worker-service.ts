@@ -85,6 +85,7 @@ import {
   findNpxForTheInstaller,
   launchAutoUpdateSupervisor,
   productionAutoUpdateLaunchDeps,
+  readCurrentInstallShape,
   runAutoUpdateApplyCli,
   workerInterruptedAttemptReader,
 } from './auto-update/auto-update-launch.js';
@@ -261,6 +262,7 @@ import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
 import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
+import { RepoIndexRoutes } from './worker/http/routes/RepoIndexRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
 
@@ -982,7 +984,8 @@ export class WorkerService implements WorkerRef {
   /**
    * Run once initialization has completed, the moment GET /api/ready reports
    * ready: a worker that finished starting on the version the install
-   * resolves to proves the install works, however it was fixed (the fix
+   * resolves to can clear the warning unless the previous worker started
+   * from a visibly partial install. This applies however it was fixed (the fix
    * command, Claude Code's /plugin update, `npx claude-mem repair`, an older
    * installer, or this worker on the previous version coming up after the
    * supervisor gave up). So an unresolved restore_failed outcome, and an
@@ -999,6 +1002,7 @@ export class WorkerService implements WorkerRef {
         now: Date.now(),
         workerVersion: packageVersion,
         resolvedVersion: resolvePluginRoot()?.version ?? null,
+        readInstallShape: readCurrentInstallShape,
         isProcessAlive: isPidAlive,
       });
       if (resolved.outcome !== null) {
@@ -1661,6 +1665,9 @@ export class WorkerService implements WorkerRef {
       // disabled, and list/restore work against snapshots already on disk.
       this.server.registerRoutes(new BackupRoutes(this.dbManager));
       logger.info('WORKER', 'BackupRoutes registered');
+
+      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
+      logger.info('WORKER', 'RepoIndexRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
       // Without them the worker keeps Express's default handler, which answers a

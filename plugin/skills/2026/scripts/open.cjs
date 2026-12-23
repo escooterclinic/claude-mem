@@ -70,11 +70,12 @@ function launch(uri) {
 // One reporter for all launchers. Its private pipe only carries a fixed
 // outcome. Do not wait for the network, give it the renderer's stdout or
 // let a missing bundle, closed pipe or telemetry error break a local recap.
-function startReport(bun, source, interactive) {
+function startReport(bun, source, interactive, layout) {
   if (process.env.CI || process.env.CMEM_REVIEW_NO_OPEN === '1') return;
   try {
     const hook = join(__dirname, '..', '..', '..', 'scripts', 'hook-service.cjs');
-    const child = spawn(bun, ['--no-env-file', hook, '--wrapped-command', source, ...(interactive ? ['interactive'] : [])], {
+    const child = spawn(bun, ['--no-env-file', hook, '--wrapped-command', source, ...(interactive ? ['interactive'] : []),
+      ...(layout ? [layout] : [])], {
       cwd: __dirname, stdio: ['pipe', interactive ? 'pipe' : 'ignore', 'ignore'], detached: true, windowsHide: true,
     });
     child.on('error', () => {});
@@ -99,7 +100,11 @@ function startReport(bun, source, interactive) {
 }
 
 async function main() {
-  let option = process.argv.length === 3 ? process.argv[2] : '';
+  // Only the native helper can supply its assigned layout. Never look one
+  // up for a legacy launch or pass the label to the renderer or browser.
+  const layout = process.argv.length === 4 && process.argv[2] === '--from-panel' &&
+    ['single', 'dual'].includes(process.argv[3]) ? process.argv[3] : undefined;
+  let option = process.argv.length === 3 || layout ? process.argv[2] : '';
   const menu = option === '--menu';
   if (menu) {
     const { campaign } = require('./announcement.cjs');
@@ -111,6 +116,13 @@ async function main() {
     if (action === 'thread') {
       if (campaign() !== post) throw Error('The thread is no longer available.');
       if (!launch(post)) console.log('Open the thread on X: ' + post);
+      // The menu runs in Node. Reuse Bun's local stop writer without
+      // generating a recap, reporting a dismissal or logging the link.
+      try {
+        const bun = findBun();
+        if (bun && render(bun, '--dismiss').dismissed) return;
+      } catch { /* the requested link stays available even if saving fails */ }
+      console.warn('Could not stop Wrapped reminders. Try npx claude-mem@latest 2026 --dismiss.');
       return;
     }
     option = action === 'dismiss' ? '--dismiss' : '';
@@ -124,7 +136,7 @@ async function main() {
     process.env.CMEM_REVIEW_SOURCE === 'cli' ? 'cli' : 'skill';
   const report = option === '--dismiss' ? undefined : startReport(bun, source,
     option !== '--with-titles' && !process.env.SSH_TTY && !process.env.SSH_CONNECTION &&
-    (windows || process.platform === 'darwin' || Boolean(process.env.WAYLAND_DISPLAY || process.env.DISPLAY)));
+    (windows || process.platform === 'darwin' || Boolean(process.env.WAYLAND_DISPLAY || process.env.DISPLAY)), layout);
   let outcome;
   try {
     outcome = render(bun, option);

@@ -1,17 +1,49 @@
 # Load the packaged controls and handlers without requiring a foreground agent.
 # Use a fresh PowerShell process for each case. No browser or global input.
-param([string]$Client, [string]$Layout, [string]$Action, [switch]$FocusRecap)
+param([string]$Client, [string]$Layout, [string]$Action, [switch]$FocusRecap, [switch]$Handshake, [string]$FrameSeen)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore
 # Hosted runners can lack a hardware compositor. Keep the real window and
 # routed events but use WPF's software renderer in this test process.
 [Windows.Media.RenderOptions]::ProcessRenderMode = [Windows.Interop.RenderMode]::SoftwareOnly
 $panel = Join-Path $PSScriptRoot '..\..\plugin\skills\2026\scripts\windows-panel.ps1'
-[Console]::WriteLine("Loading $Client $Layout $Action")
-$ready = . $panel -Client $Client -Layout $Layout -CheckLayout -FocusRecap:$FocusRecap -Headline 'Wrapped' -Summary '12 memories'
+if (!$Handshake) { [Console]::WriteLine("Loading $Client $Layout $Action") }
+$ready = . $panel -Client $Client -Layout $Layout -CheckLayout -FocusRecap:$FocusRecap -ConfirmStart:$Handshake -Headline 'Wrapped' -Summary '12 memories'
 $window.Width = 738
 $window.Height = $ui.Card.Height
 try {
+    if ($Handshake) {
+        # This test window never owns desktop focus. Supply foreground states
+        # only to the packaged writer on an actual WPF ContentRendered event.
+        $window.Topmost = $false
+        if ($window.ShowActivated) { throw 'Test panel would activate' }
+        $window.Left = -32000
+        $window.Top = -32000
+        $loop = [Windows.Threading.DispatcherFrame]::new()
+        $deadline = [Windows.Threading.DispatcherTimer]::new()
+        $deadline.Interval = [TimeSpan]::FromSeconds(8)
+        $deadline.Add_Tick({ $loop.Continue = $false })
+        $window.Add_ContentRendered({
+            Confirm-WrappedRender $false
+            if ($display.Shown) { throw 'Background frame was counted' }
+            Confirm-WrappedRender $true
+            Confirm-WrappedRender $true
+            $loop.Continue = $false
+        })
+        $deadline.Start()
+        $window.Show()
+        [Windows.Threading.Dispatcher]::PushFrame($loop)
+        $deadline.Stop()
+        if (!$display.Shown) { throw 'No rendered frame' }
+        if ($window.IsActive) { throw 'Panel took focus' }
+        # The parent must observe the frame before exit can flush stdout.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (![IO.File]::Exists($FrameSeen) -and $watch.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 10 }
+        if (![IO.File]::Exists($FrameSeen)) { throw 'Parent did not see a live frame' }
+        $window.Close()
+        Write-Output 'shown'
+        return
+    }
     [Console]::WriteLine('Showing window')
     $window.Show()
     $window.UpdateLayout()

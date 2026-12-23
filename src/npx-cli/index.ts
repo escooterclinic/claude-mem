@@ -35,6 +35,7 @@ ${styleText('bold', 'claude-mem')} v${version} — your coding agent remembers b
 ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem')}                     Interactive install
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
+  ${styleText('cyan', 'npx claude-mem repo-index setup')}     Choose workspace folders for the local repository index
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
@@ -118,6 +119,7 @@ ${styleText('bold', 'TeamBrain')} (one shared brain for your team; your own memo
   ${styleText('cyan', 'npx claude-mem teambrain start')}                Create a team on cmem.ai
   ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}   Join a team, then choose which projects to share
   ${styleText('cyan', 'npx claude-mem teambrain status|share|leave')}   Check your teams, change what you share, or leave
+  ${styleText('cyan', 'npx claude-mem teambrain backfill --days 30')}   Copy recent shared observations into the team feed (1–90 days)
 
 ${styleText('bold', 'Claude Code Hooks')}:
   Each hook runs ${styleText('cyan', 'claude-mem hook claude-code <event>')} directly, with no shell.
@@ -255,6 +257,11 @@ async function runCommand(): Promise<void> {
   }
 
   switch (command) {
+    case 'repo-index': {
+      const { runRepoIndex } = await import('./commands/repository-pilot.js');
+      process.exitCode = runRepoIndex(args.slice(1));
+      break;
+    }
     case 'messages': {
       const { runMessagesCommand } = await import('../cli/messages-command.js');
       process.exitCode = runMessagesCommand(args.slice(1));
