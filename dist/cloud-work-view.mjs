@@ -1265,6 +1265,8 @@ var init_SettingsDefaultsManager = __esm({
         // JSON array of {"name","patterns","inherit"?}: directories matching an environment's globs share one project named after it; an explicit inherit list replaces the derived read keys ([] reads only the environment)
         CLAUDE_MEM_FOLDER_MD_EXCLUDE: "[]",
         // JSON array of folder paths to exclude from CLAUDE.md generation
+        CLAUDE_MEM_FOLDER_MD_PROJECTS: "[]",
+        // JSON array of folder (TeamBrain project) names that get CLAUDE.md files with the switch above off; written by teambrain join/share
         CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: "[]",
         // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
         CLAUDE_MEM_SEMANTIC_INJECT: "false",
@@ -1280,6 +1282,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_RULES_INJECT_MODE: "file",
         // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+        CLAUDE_MEM_TOP_OF_MIND: "true",
+        // Each prompt: one model call checks the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
         CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
         // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
@@ -1345,6 +1349,8 @@ var init_SettingsDefaultsManager = __esm({
         // TeamBrain base URL (e.g. https://cmem.ai). Empty = TeamBrain OFF
         CLAUDE_MEM_TEAMBRAIN_TEAM_ID: "",
         // The team this install joined (teambrain share/leave default to it)
+        CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: "[]",
+        // JSON array of folder (TeamBrain project) names whose sessions start without the team brief; written by teambrain join/share
         CLAUDE_MEM_LLM_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),
         // Per-attempt deadline for non-streamed observer requests (retry.ts); streamed OpenRouter/OpenAI-compatible requests use a 90s idle timeout + 300s cap (streamed-chat-completion.ts)
         CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),
@@ -1912,7 +1918,7 @@ function keyedLookbehind(key) {
   return `(?<=${key}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${OPTIONAL_QUOTE})`;
 }
 function matchAfterEscapedWhitespace(pattern) {
-  const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
+  const source = pattern.regex.source.replace(/(^|\||\(\?:|\(\?<=)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
 function reader(program, rest) {
@@ -2433,7 +2439,7 @@ var init_redaction = __esm({
       // `Authorization: Basic …` carries base64(user:password), a password anyone
       // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
       { name: "basic_auth", regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) }
-    ];
+    ].map(matchAfterEscapedWhitespace);
     BUILTIN_COMPILED_PATTERNS = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
       ...pattern,
       prefilter: REDACTION_PREFILTERS[pattern.name]
@@ -2814,9 +2820,9 @@ function commitSubjects(command) {
     };
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/);
+    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
-    const text6 = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? inline[2] : heredoc?.[1];
+    const text6 = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text6?.split("\n")[0]);
   });
 }
@@ -2852,14 +2858,93 @@ function commitsFrom(command, response, out) {
   }
   return [...unique.values()];
 }
+function shellBlockDepth(text6, depth = 0) {
+  for (const { 3: restOfLine, 4: word } of text6.matchAll(SHELL_BLOCK_WORD)) {
+    if (restOfLine) depth = shellBlockDepth(restOfLine, depth);
+    else if (word === "then" || word === "do") depth++;
+    else if (word) depth = Math.max(0, depth - 1);
+  }
+  return depth;
+}
+function endsInsideShellBlock(text6) {
+  return shellBlockDepth(text6) > 0;
+}
+function runsQuotedText(shellText) {
+  const segment = shellText.split(/[;&|\n]/).at(-1);
+  const receiver = segment.trim().split(/\s+/).find((word) => !/^\w+=/.test(word))?.split(/[/\\]/).at(-1) ?? "";
+  return !WRITES_TEXT.test(receiver) && RUNS_TEXT.test(segment);
+}
+function substitutionEnd(text6, from) {
+  let depth = 1;
+  for (let at = from; at < text6.length; at++) {
+    const char = text6[at];
+    if (char === "\\") at++;
+    else if (char === '"' || char === "'") {
+      const close = text6.indexOf(char, at + 1);
+      if (close === -1) return text6.length;
+      at = close;
+    } else if (char === "(") depth++;
+    else if (char === ")" && --depth === 0) return at;
+  }
+  return text6.length;
+}
+function addTextRanges(text6, offset, ranges) {
+  let from = 0;
+  for (let at = 0; at < text6.length; at++) {
+    const char = text6[at];
+    if (char === "\\") {
+      at++;
+      continue;
+    }
+    if (char !== "$" || text6[at + 1] !== "(") continue;
+    const inner = at + 2, close = substitutionEnd(text6, inner);
+    if (at > from) ranges.push([offset + from, offset + at]);
+    addWrittenRanges(text6.slice(inner, close), offset + inner, ranges);
+    at = close;
+    from = close + 1;
+  }
+  if (text6.length > from) ranges.push([offset + from, offset + text6.length]);
+}
+function addWrittenRanges(command, offset = 0, ranges = []) {
+  for (const { 0: span, 1: quote2, 2: heredoc, 3: restOfLine, index: start } of command.matchAll(SHELL_BLOCK_WORD)) {
+    if (heredoc) {
+      const lineEnd = span.indexOf("\n");
+      if (restOfLine) addWrittenRanges(restOfLine, offset + start + lineEnd - restOfLine.length, ranges);
+      const body = span.slice(lineEnd + 1), bodyAt = offset + start + lineEnd + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(body, bodyAt, ranges);
+      else if (quote2) ranges.push([bodyAt, bodyAt + body.length]);
+      else addTextRanges(body, bodyAt, ranges);
+    } else if (span[0] === "#") ranges.push([offset + start, offset + start + span.length]);
+    else if (span[0] === '"' || span[0] === "'") {
+      const inner = span.slice(1, -1), innerAt = offset + start + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(inner, innerAt, ranges);
+      else if (span[0] === '"') addTextRanges(inner, innerAt, ranges);
+      else ranges.push([innerAt, innerAt + inner.length]);
+    }
+  }
+  return ranges;
+}
+function inRanges(ranges, index) {
+  let low = 0, high = ranges.length - 1;
+  while (low <= high) {
+    const middle = low + high >> 1, [start, end] = ranges[middle];
+    if (index < start) high = middle - 1;
+    else if (index >= end) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
   const redirection = String.raw`(?:\d*(?:>>?|<{1,3})&?|&>>?)`;
   const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, "g");
   const redirect = new RegExp(`^${redirection}$`);
-  return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
+  const writtenRanges = addWrittenRanges(command);
+  return [...command.matchAll(pattern)].map(({ 0: push, 1: args, index: start }) => {
     const before = command.slice(0, start + 1);
-    const inBlock = before.split("{").length > before.split("}").length;
+    const through = command.slice(0, start + push.length);
+    const inBlock = before.split("{").length > before.split("}").length || endsInsideShellBlock(through);
+    const written = inRanges(writtenRanges, start);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, "g")) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -2922,7 +3007,7 @@ function pushTargets(command) {
     }
     const branches = deleting ? [] : destinations.map((ref) => ref && ref !== "HEAD" && (!ref.startsWith("refs/") || ref.startsWith("refs/heads/")) ? ref.replace(/^refs\/heads\//, "") : null);
     const deletesOrTags = deleting || tags || destinations.some((ref) => ref.startsWith("refs/tags/"));
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock, written };
   });
 }
 function pushesFrom(command, response, out) {
@@ -2966,13 +3051,13 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch2) || line.includes("[new branch]")) add(branch2, ref[1]);
     }
   }
-  const branch = recorded ?? (target?.inBlock ? void 0 : target?.branches.find(Boolean));
+  const branch = recorded ?? (target?.inBlock || target?.written ? void 0 : target?.branches.find(Boolean));
   const failed = response?.isError === true || response?.is_error === true;
   if (!pushes.size && !failed && targets.length <= 1 && !target?.dryRun && branch && (!target?.deletesOrTags || target.branches.includes(branch)) && !/Everything up-to-date|\[up to date\]|\[new tag\]|\[deleted\]|\[rejected\]|failed to push|^fatal:/m.test(out)) add(branch);
   return [...pushes.values()];
 }
 function createdBranchesFrom(command, out) {
-  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout\s+-[bB]|switch\s+-[cC])\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, "g"))].map((match) => unquote(match[1])))];
+  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout${BRANCH_OPTIONS}\s+-[bB]\s+|switch${BRANCH_OPTIONS}\s+(?:-[cC]\s+|--(?:force-)?create(?:\s+|=)))("[^"]+"|'[^']+'|[^\s;&|)]+)`, "g"))].map((match) => unquote(match[1])))];
   const confirmed = new Set([...out.matchAll(/^(?:Switched to a new branch|Switched to and reset branch|Reset branch) '(.+)'\r?$/gm)].map((match) => match[1]));
   if (confirmed.size > 0 || /^(?:fatal:|error:|Already on ')/m.test(out)) {
     return requested.filter((branch) => confirmed.has(branch)).map((branch) => ({ branch, repo: null, heads: [] }));
@@ -2988,11 +3073,12 @@ function pullRequestTitle(command, shell) {
   return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
 }
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef: sourceRef2, shell }) {
-  if (!/(?:^|[;&|({\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
+  const creation = GH_PR_CREATE.exec(command);
+  if (!creation) return [];
   const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url3 = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url3) return [];
-  return [{ kind: "pull-request", title: short(pullRequestTitle(command, shell)) ?? `PR #${url3.split("/").at(-1)}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
+  return [{ kind: "pull-request", title: short(pullRequestTitle(command.slice(creation.index + creation[0].length), shell)) ?? `PR #${url3.split("/").at(-1)}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
 }
 function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector = false }) {
   const repoPart = (value) => typeof value === "string" && /^[\w.-]+$/.test(value);
@@ -3174,7 +3260,7 @@ function fileUrl(product) {
   const ref = product.sourceRef;
   return product.path && ref ? `/api/work-view/file/${ref.kind}/${ref.id}/${ref.index ?? 0}` : null;
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, POWERSHELL_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3215,26 +3301,46 @@ var init_work_product = __esm({
       const codePoints = [...text6];
       return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}…` : text6;
     };
-    GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+    GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])+`;
     GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks` + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}` + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
-    GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
+    COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])*\s+)*`;
+    COMMAND_START = String.raw`(?:^|[;&|({\n]|[;\n]\s*(?:then|else|do)\s)\s*${COMMAND_ENV}` + String.raw`(?:(?:time|timeout(?:\s+(?:-[ks]\s+[^\s-]\S*|-(?![ks]\s)\S+))*\s+[\d.]+[smhd]?)\s+)?`;
+    GIT_PREFIX = String.raw`${COMMAND_START}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);
     GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|(?:git@)?github\.com:|ssh:\/\/(?:git@)?(?:github\.com(?::22)?|ssh\.github\.com:443)\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
     SHA = "[0-9a-f]{7,40}";
     unquote = (token) => token.replace(/^(["'])(.*)\1$/, "$2");
     matchingCommitSha = (left, right) => left.startsWith(right) || right.startsWith(left);
     BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+    unquoteShellWord = (word) => word.replace(
+      /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
+      (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? single ?? escaped
+    );
+    SHELL_BLOCK_WORD = new RegExp([
+      String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
+      String.raw`"(?:[^"\\]|\\[\s\S])*"`,
+      String.raw`'[^']*'`,
+      String.raw`\\[^\n]`,
+      String.raw`(?<=^|[\s;&|()])#[^\n]*`,
+      String.raw`[;\n][ \t]*(then|do|elif|fi|done)\b`
+    ].join("|"), "g");
+    RUNS_TEXT = /(?:^|[\s/\\(|])(?:eval|(?:ba|z|da|k|s)?sh|pwsh|powershell|cmd)(?:\.exe)?(?:\s|$)|\s-c\s+$/i;
+    WRITES_TEXT = /^(?:echo|printf|print|cat|tee|Write-(?:Output|Host)|Set-Content|Add-Content|Out-File)(?:\.exe)?$/i;
+    BRANCH_OPTIONS = String.raw`(?:\s+(?:--conflict\s+\w+|(?!--conflict\s)-[-\w=]+))*?`;
     POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+    GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
+    GH_PR_CREATE = new RegExp(String.raw`${COMMAND_START}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
     productKey = (product) => product.kind === "commit" && product.sha ? `commit:${product.sha}` : product.kind === "branch" && product.branch ? `branch:${product.repo ?? ""}:${product.branch}` : product.productId ?? product.url ?? product.path;
     FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(" OR ");
     SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(", ")})`;
+    GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr %new%')`;
     PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
-  OR (${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%gh pr create%'))`;
+  OR (${SHELL_TOOL_PREDICATE} AND ${GH_PR_CREATE_PREDICATE}))`;
     GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
-  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
+  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout %-b%' OR tool_input LIKE '%switch %-c%')`;
   }
 });
 
@@ -3335,7 +3441,7 @@ function upgradedGroupRoot(savedRoot, anchorRoot, memberRoots = []) {
   const candidates = new Set(memberRoots.filter(widened));
   return candidates.size === 1 ? [...candidates][0] : savedRoot;
 }
-var NO_PROJECT, realpathOrSelf, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, AGENT_HOMES;
+var NO_PROJECT, realpathOrSelf, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, pathKey, AGENT_HOMES;
 var init_session_project = __esm({
   "src/services/work-view/session-project.mjs"() {
     "use strict";
@@ -3351,7 +3457,8 @@ var init_session_project = __esm({
     TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir()), realpathOrSelf(resolve3(tmpdir())), "/tmp", "/private/tmp"])];
     HOME = homedir6();
     TEMP_PROJECT_NAMES = new Set(TEMP_FOLDERS.map((folder) => basename5(folder)).filter((name) => name && name !== "tmp"));
-    AGENT_HOMES = [".claude", ".codex", ".gemini", ".claude-mem", ".cursor"].map((name) => join8(HOME, name));
+    pathKey = (path) => process.platform === "win32" ? path.replaceAll("/", "\\").toLowerCase() : path;
+    AGENT_HOMES = [".claude", ".codex", ".gemini", ".claude-mem", ".cursor"].map((name) => pathKey(join8(HOME, name)));
   }
 });
 
@@ -4401,9 +4508,20 @@ var init_work_state_status = __esm({
   }
 });
 
+// src/services/work-view/top-of-mind-lists.mjs
+var TOP_OF_MIND_ITEMS_LIST, TOP_OF_MIND_EVENTS_LIST, isTopOfMindList;
+var init_top_of_mind_lists = __esm({
+  "src/services/work-view/top-of-mind-lists.mjs"() {
+    "use strict";
+    TOP_OF_MIND_ITEMS_LIST = "top-of-mind:items";
+    TOP_OF_MIND_EVENTS_LIST = "top-of-mind:events";
+    isTopOfMindList = (name) => name === TOP_OF_MIND_ITEMS_LIST || name === TOP_OF_MIND_EVENTS_LIST;
+  }
+});
+
 // src/services/work-view/work-state-reduce.mjs
 function reduceWorkState(entries, { currentProject, currentProjectScope = [], eventLimit = Infinity, localDeviceId = "" } = {}) {
-  entries = entries.filter((entry) => !isSharedWorkList(entry.list_name));
+  entries = entries.filter((entry) => !isSharedWorkList(entry.list_name) && !isTopOfMindList(entry.list_name));
   const scope = new Set(currentProjectScope.map(normalizedKey));
   const listsById = /* @__PURE__ */ new Map();
   const events = [];
@@ -4529,6 +4647,7 @@ var init_work_state_reduce = __esm({
     "use strict";
     init_shared_records();
     init_work_state_status();
+    init_top_of_mind_lists();
     normalizedKey = (value) => String(value).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
     iso = (epoch2) => epoch2 == null ? null : new Date(epoch2).toISOString();
     effectiveStatus = (status) => status == null || status === "" ? "unknown" : String(status).toLowerCase();
@@ -5288,6 +5407,7 @@ init_common();
 init_my_focus();
 init_my_rules();
 init_owner_goals();
+init_top_of_mind_lists();
 init_request_judge();
 init_atomic_json();
 init_redaction();
@@ -5307,7 +5427,7 @@ var TODO_REPLACEMENTS = /* @__PURE__ */ new Set(["finished", "abandoned"]);
 var NOT_NOTES = /* @__PURE__ */ new Set(["task", "status"]);
 var notesOf = (fields) => Object.fromEntries(Object.entries(fields).filter(([key, value]) => !NOT_NOTES.has(key) && value !== null));
 function workStateItems(state) {
-  const lists = state.lists.filter((list2) => !isOwnerGoalsList(list2.name) && !isMyRulesList(list2.name) && !isMyFocusList(list2.name) && !isAgentLifecycleList(list2.name));
+  const lists = state.lists.filter((list2) => !isOwnerGoalsList(list2.name) && !isMyRulesList(list2.name) && !isMyFocusList(list2.name) && !isAgentLifecycleList(list2.name) && !isTopOfMindList(list2.name));
   if (!lists.length) return [];
   const stateEntryIds = /* @__PURE__ */ new Map();
   const missingStateIds = new Set(lists.map((list2) => list2.id));

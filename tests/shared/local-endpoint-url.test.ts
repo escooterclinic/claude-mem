@@ -21,12 +21,34 @@ describe('isLocalEndpointUrl', () => {
     }
   });
 
+  it('returns true for docker service names, Tailscale, and other private hosts', () => {
+    const privateUrls = [
+      'http://ollama:11434/v1',
+      'http://host.docker.internal:11434/v1',
+      'http://gpu-box.lan:8000/v1',
+      'http://nas.home.arpa:8000/v1',
+      'http://100.101.102.103:11434/v1',
+      'http://[fd7a:115c:a1e0::1]:11434/v1',
+    ];
+    for (const url of privateUrls) {
+      expect(isLocalEndpointUrl(url)).toBe(true);
+    }
+    expect(isLocalEndpointUrl('http://100.128.0.1/v1')).toBe(false);
+    expect(isLocalEndpointUrl('file:///models')).toBe(false);
+  });
+
   it('returns false for remote hosts and invalid URLs', () => {
     const remoteOrInvalidUrls = [
       'https://integrate.api.nvidia.com/v1',
       'http://172.15.0.1/v1',
       'http://172.32.0.1/v1',
       'https://localhost.evil.example/v1',
+      // Public DNS names that merely start like a private IPv4 address.
+      'http://10.example.com/v1',
+      'http://127.example.com/v1',
+      'http://192.168.example.com/v1',
+      'http://172.16.example.com/v1',
+      'http://10.0.0.5.example.com/v1',
       'not-a-url',
       '',
     ];
