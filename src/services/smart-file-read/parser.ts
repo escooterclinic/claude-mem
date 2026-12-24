@@ -229,6 +229,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
+(type_alias_statement left: (type [(identifier) @name (generic_type . (identifier) @name)])) @tdef
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
 (import_statement) @imp
 (import_from_statement) @imp
@@ -255,6 +256,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_signature_item name: (identifier) @name) @rust_signature
 (associated_type name: (type_identifier) @name) @tdef
 (type_item name: (type_identifier) @name) @tdef
+(union_item name: (type_identifier) @name) @struct_def
 (trait_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (impl_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (macro_definition name: (identifier) @name) @macro_def
@@ -315,7 +317,9 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (declaration declarator: (_) @c_declarator) @c_declaration
 (field_declaration declarator: (_) @c_declarator) @c_declaration
 (template_declaration (declaration) @decorated_inner) @decorated_outer
-(template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier)] @unfold_inner) @unfold_outer
+(template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier) (alias_declaration) (concept_definition)] @unfold_inner) @unfold_outer
+(alias_declaration name: (type_identifier) @name) @tdef
+(concept_definition name: (identifier) @name) @tdef
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
@@ -332,6 +336,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
+(type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
 
@@ -348,6 +353,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
+(typealias_declaration name: (type_identifier) @name) @tdef
 (import_declaration) @imp
 `,
 
@@ -376,6 +382,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (class_definition name: (identifier) @name) @cls
 (object_definition name: (identifier) @name) @cls
 (trait_definition name: (identifier) @name) @trait_def
+(enum_definition name: (identifier) @name) @enm
+(type_definition name: (type_identifier) @name) @tdef
 (import_declaration) @imp
 `,
 
@@ -781,8 +789,10 @@ const SIGNATURE_END_LANGUAGES = new Set(["python", "ruby", "lua"]);
 // Kinds that own nested symbols only in some languages: a PHP enum holds its
 // methods, and a Haskell function holds its `where`/`let` helpers.
 const LANGUAGE_CONTAINER_KINDS: Partial<Record<string, ReadonlySet<CodeSymbol["kind"]>>> = {
+  java: new Set(["enum"]),
   php: new Set(["enum"]),
   rust: new Set(["enum"]),
+  scala: new Set(["enum"]),
   haskell: new Set(["function"]),
 };
 
@@ -1280,6 +1290,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // Its native marker is authoritative even inside a list or block quote;
       // a regex over the whole source line would mistake those headings for H1.
       const marker = match.captures.find(c => c.tag === "atx_marker");
+      // `## Setup ##`: an ATX heading may close with hashes that are not its text.
+      if (marker) name = name.replace(/[ \t]+#+[ \t]*$/, "");
       const level = marker ? captureText(lines, marker).length
         : match.captures.some(c => c.tag === "setext_h2") ? 2 : 1;
       signature = `${"#".repeat(level)} ${name}`;
@@ -1451,6 +1463,42 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       structure.range = range;
       ranges.set(structure.sym, range);
       duplicateAliases.add(alias);
+    }
+  }
+
+  // A Haskell function is written as one equation per pattern, each its own
+  // node. Equations with only blank or comment lines between them are one
+  // function: extend the first over the rest and drop those.
+  if (language === "haskell") {
+    // Only an equation alone on its lines can join another: two one-line
+    // `let { go x = … }` helpers on adjacent lines belong to different functions.
+    const withoutComments = (text: string) => text.replace(/\{-[\s\S]*?-\}|--.*/g, "").trim();
+    const startsLine = (range: RawCapture) => !lines[range.startRow].slice(0, range.startCol).trim();
+    const endsLine = (range: RawCapture) => !withoutComments(lines[range.endRow].slice(range.endCol));
+    const previousAtColumn = new Map<number, CodeSymbol>();
+    for (const sym of symbols) {
+      if (sym.kind !== "function") continue;
+      const range = ranges.get(sym)!;
+      const first = previousAtColumn.get(range.startCol);
+      const firstRange = first && ranges.get(first)!;
+      if (first?.name === sym.name && firstRange
+        && startsLine(range) && startsLine(firstRange) && endsLine(firstRange)
+        && !withoutComments(lines.slice(first.lineEnd + 1, range.startRow).join("\n"))) {
+        for (const capture of haskellDefaults) {
+          if (rangeContains(capture, firstRange) && rangeContains(firstRange, capture)) {
+            capture.endRow = range.endRow;
+            capture.endCol = range.endCol;
+          }
+        }
+        firstRange.endRow = range.endRow;
+        firstRange.endCol = range.endCol;
+        first.lineEnd = sym.lineEnd;
+        duplicateAliases.add(sym);
+        const index = containers.findIndex(container => container.sym === sym);
+        if (index !== -1) containers.splice(index, 1);
+      } else {
+        previousAtColumn.set(range.startCol, sym);
+      }
     }
   }
 
