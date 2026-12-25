@@ -183,6 +183,8 @@ var SECRET_PATTERNS = [
   // Runcrate keys
   /(?<=\\[nrt]|\b)cf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g,
   // Cloudflare global keys and API tokens
+  /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,
+  // Netlify access, CLI and OAuth tokens
   /(?<=\\[nrt]|\b)tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g,
   // Tailscale keys
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,
@@ -199,6 +201,8 @@ var SECRET_PATTERNS = [
   // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,
   // Hugging Face tokens
+  /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,
+  // Replicate API tokens
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,
   // PlanetScale tokens and database passwords
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,
@@ -209,12 +213,16 @@ var SECRET_PATTERNS = [
   // Notion integration tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,
   // SendGrid API keys
+  /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,
+  // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,
   // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,
   // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,
   // PyPI API tokens
+  /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,
+  // RubyGems API keys
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,
   // Databricks personal access tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,
@@ -231,6 +239,8 @@ var SECRET_PATTERNS = [
   // New Relic user API keys
   /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g,
   // Figma personal access tokens
+  /(?<=\\[nrt]|\b)pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g,
+  // Airtable personal access tokens
   /(?<=\\[nrt]|\b)pul-[a-f0-9]{40}(?!\w)/g,
   // Pulumi access tokens
   /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g,
