@@ -157,6 +157,8 @@ var SECRET_PATTERNS = [
   // OpenAI/Anthropic-style keys
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g,
   // Stripe-style keys and webhook signing secrets
+  /(?<=\\[nrt]|\b)(?<![+/])EAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|(?<=\\[nrt]|\b)sq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g,
+  // Square access tokens and application secrets
   /(?<=\\[nrt]|\b)gh[pousr]_[A-Za-z0-9]{20,}\b/g,
   // GitHub tokens
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,
@@ -173,6 +175,8 @@ var SECRET_PATTERNS = [
   // AWS secret access keys
   /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi,
   // AWS session tokens
+  /(?<=(?:AccountKey|SharedAccessKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])/gi,
+  // keys in Azure connection strings
   /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,
   // Google API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,
@@ -185,6 +189,8 @@ var SECRET_PATTERNS = [
   // Cloudflare global keys and API tokens
   /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,
   // Netlify access, CLI and OAuth tokens
+  /(?<=\\[nrt]|\b)vc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g,
+  // Vercel tokens and AI Gateway keys
   /(?<=\\[nrt]|\b)tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g,
   // Tailscale keys
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,

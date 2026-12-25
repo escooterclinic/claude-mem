@@ -210,6 +210,25 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(name, cfg).redacted).toBe(name);
   });
 
+  it.each(['p', 'i', 'a', 'r', 'k'])('redacts a Vercel vc%s_ token, and leaves a snake_case name alone', (kind) => {
+    const token = 'vc' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwX';
+    expect(redactSensitive(`vercel deploy --token ${token} --prod`, cfg).redacted)
+      .toBe("vercel deploy --token <redacted type='vercel_token'/> --prod");
+    const name = 'vc' + kind + '_transport_recv_dgram_cb_register';
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
+  });
+
+  it('redacts Square tokens and secrets, and leaves application IDs and base64 text alone', () => {
+    const body = 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-'.repeat(2);
+    const access = 'EA' + 'AA' + body.slice(0, 60);
+    for (const secret of [access, 'sq0' + 'atp-' + body.slice(0, 22), 'sq0' + 'csp-' + body.slice(0, 43)]) {
+      expect(redactSensitive(`SQUARE_KEY=${secret} tail`, cfg).redacted).toBe("SQUARE_KEY=<redacted type='square_token'/> tail");
+    }
+    for (const text of ['sq0idp-' + body.slice(0, 22), `iVBOR/${access}`, `${access}+Zm9v`]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
     const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
     expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
@@ -783,6 +802,15 @@ text after`;
     expect(redactSensitive('AWS_SESSION_TOKEN=changeme', cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(`random ${token} here`, cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(JSON.stringify({ stdout: `myaws_session_token = ${token}` }), cfg).counts.aws_session_token).toBeUndefined();
+  });
+
+  it('redacts only the key of an Azure connection string', () => {
+    const marker = "<redacted type='azure_connection_key'/>";
+    const storage = (key: string) => `DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=${key};EndpointSuffix=core.windows.net`;
+    const bus = (key: string) => `Endpoint=sb://acme.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=${key}`;
+    expect(redactSensitive(storage('aB3+/xYz'.repeat(10) + 'aB3+/x=='), cfg).redacted).toBe(storage(marker));
+    expect(redactSensitive(bus('aB3+/xYz'.repeat(5) + 'aB3='), cfg).redacted).toBe(bus(marker));
+    expect(redactSensitive(storage('myAccountKey'), cfg).redacted).toBe(storage('myAccountKey'));
   });
 
   describe('AWS session token in structured payloads (generic patterns off)', () => {
@@ -1414,6 +1442,62 @@ describe('cookie header values', () => {
     }
   });
 
+  // Often it is code, a package version or a sentence that follows `cookie:` or
+  // `cookie =`, and what a marker replaces can't be recovered.
+  it.each([
+    'const cookie = parseCookies(req.headers.cookie);',
+    'if (cookie === undefined) return null;',
+    'let cookie = null;\ni=0;',
+    'function setCookie(cookie: Cookie, value: string): void {',
+    '  cookie: { secure: true, maxAge: 60_000 },',
+    "  headers: { Cookie: response1.headers.get('set-cookie') },",
+    'headers.push(`Set-Cookie: ${name}=${value}`);',
+    "document.cookie = name + '=' + value + '; path=/';",
+    'cookie = SimpleCookie(input=header)',
+    'fetchPage(url, cookie=session_cookie)',
+    'document.cookie=name+value;',
+    '    "cookie": "^1.0.2",',
+    'Fix the cookie: it expires after an hour instead of a week',
+  ])('leaves %s alone', (text) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(text);
+    const stringified = JSON.stringify({ content: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(stringified);
+  });
+
+  const marker = "<redacted type='cookie_header'/>";
+  // The shortest id, made of every character that an id can hold.
+  const id = 'a/b+c%3d-e_f';
+  // How a Roblox login cookie starts. Scripts keep it without its name.
+  const robloxWarning = '_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|';
+  it.each([
+    ['Cookie: __Host-next-auth.csrf-token=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: koa:sess=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: cart[0]=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: $Version=1; sid=opaque', `Cookie: ${marker}`],
+    ['Cookie: foo; sid=opaque', `Cookie: ${marker}`],
+    [`COOKIE=${id}`, `COOKIE=${marker}`],
+    // An assignment without spaces is a .env line, so 4 characters are enough.
+    ['COOKIE=hunter2', `COOKIE=${marker}`],
+    ['export COOKIE=opaque.short.value', `export COOKIE=${marker}`],
+    ['COOKIE="onlyletters"', `COOKIE="${marker}"`],
+    [`const cookie = "${robloxWarning}${id}";`, `const cookie = "${marker}";`],
+    [`Cookie: {JSESSIONID=${id}}`, `Cookie: ${marker}`],
+    [`cookie: {Name:sid Value:${id} Path:/}`, `cookie: ${marker}`],
+    [`Set-Cookie: my session=${id}; Path=/`, `Set-Cookie: ${marker}`],
+  ])('redacts %s', (text, expected) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(expected);
+    const stringified = JSON.stringify({ stdout: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(JSON.stringify({ stdout: `before\n${expected}\nafter` }));
+  });
+
+  it('stays fast on text that repeats `cookie:`', () => {
+    const started = performance.now();
+    redactSensitive('cookie:'.repeat(20_000), cfg);
+    redactSensitive('cookie:'.repeat(20) + 'x'.repeat(200_000), cfg);
+    // About 50 ms. Reading on to the end from each `cookie:` takes 2 s or more.
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('can be turned off by name like every other built-in', () => {
     const result = redactSensitive('Cookie: sessionid=abc123def456ghi789', {
       enabled: true,
@@ -1581,7 +1665,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
     { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
     { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
-    { name: 'github_pat', input: 'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
+    { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
+    { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
     { name: 'anthropic_key', input: 'sk-ant-' + 'a'.repeat(24) },
     { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
@@ -1589,7 +1674,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
-    { name: 'google_api_key', input: 'AIza' + 'a'.repeat(35) },
+    { name: 'square_token', input: 'EAAA' + 'a'.repeat(60) + ' sq0csp-' + 'b'.repeat(43) },
+    { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
@@ -1612,7 +1698,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
     { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
-    { name: 'tailscale_key', input: 'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
+    { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
+    { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
@@ -1689,6 +1776,11 @@ describe('credential-reader commands', () => {
     'gcloud secrets versions access latest --secret=db-pass',
     'gcloud --project prod secrets versions access 3 --secret db-pass',
     'az keyvault secret show --vault-name prod --name db-pass --query value -o tsv',
+    'az storage account keys list --account-name acme',
+    'az storage account show-connection-string -n acme -o tsv',
+    'az cosmosdb keys list --name acme --resource-group prod',
+    'az redis list-keys --name acme --resource-group prod',
+    'az acr credential show --name acme',
     'bw get password github',
     'doppler secrets get DB_PASS --plain',
     'doppler secrets download --no-file --format env',
@@ -1702,8 +1794,19 @@ describe('credential-reader commands', () => {
     'git credential-osxkeychain get',
     'heroku config:get DATABASE_URL -a my-app',
     'heroku config --json',
+    'sops -d secrets.enc.yaml',
+    'sops --input-type yaml --decrypt secrets.enc',
+    'sops decrypt secrets.enc.yaml',
+    'ansible-vault view group_vars/all/vault.yml',
+    'kubectl config view --minify --raw',
+    'op item get github --fields password --reveal',
   ];
   const ordinary = [
+    'sops -e -i secrets.yaml',
+    'sops updatekeys secrets.enc.yaml',
+    'ansible-vault encrypt vault.yml',
+    'kubectl config view',
+    'op item get github',
     'ls -la',
     'git status',
     'security find-generic-password -s my-service',
@@ -1722,6 +1825,8 @@ describe('credential-reader commands', () => {
     'aws configure get region',
     'gcloud secrets versions list db-pass',
     'az keyvault secret list --vault-name prod',
+    'az keyvault key list --vault-name prod',
+    'az storage account list',
     'bw list folders',
     'doppler secrets download app.json',
     'secret-tool store --label=x service github',
