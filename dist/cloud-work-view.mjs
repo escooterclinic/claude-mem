@@ -1122,7 +1122,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
         CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-        // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
+        // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx, dory2-metal). Empty = 'custom', configure the base URL by hand.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
         // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: "",
@@ -1347,6 +1347,10 @@ var init_SettingsDefaultsManager = __esm({
         // Drain page size; 200-op content pushes timed out under hub projection_busy
         CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS: "90000",
         // Content-push AbortSignal; matches hub PROJECTION_LEASE_MS (90s)
+        CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: "",
+        // Epoch ms boundary set on sync-account switch; pre-switch local rows never upload to the new account
+        CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: "",
+        // Prior sync user id preserved across seat-only leave so joining as another account still isolates pre-leave rows
         CLAUDE_MEM_TEAMBRAIN_URL: "",
         // TeamBrain base URL (e.g. https://cmem.ai). Empty = TeamBrain OFF
         CLAUDE_MEM_TEAMBRAIN_TEAM_ID: "",
@@ -2294,6 +2298,7 @@ var init_redaction = __esm({
       netlify_token: (t) => t.includes("nfp_") || t.includes("nfc_") || t.includes("nfo_"),
       vercel_token: (t) => t.includes("vc") && t.includes("_"),
       tailscale_key: (t) => t.includes("tskey-"),
+      fly_token: (t) => t.includes("fo1_") || t.includes("fm1") || t.includes("fm2_"),
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
@@ -2490,6 +2495,13 @@ var init_redaction = __esm({
       // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
       // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
       { name: "tailscale_key", regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
+      // Fly.io tokens: the older `fo1_` + 43 characters, and the macaroon tokens that
+      // `fly tokens create` and `fly auth token` print, `fm1a_`, `fm1r_` or `fm2_` and
+      // 100+ base64 characters, usually after `FlyV1 ` and joined by commas
+      // (`FlyV1 fm2_…,fm2_…`). The space after `FlyV1` ends generic_token's value, so a
+      // FLY_API_TOKEN line was stored verbatim. Each macaroon is replaced on its own,
+      // so `FlyV1` and the commas stay readable.
+      { name: "fly_token", regex: /\b(?:fo1_[A-Za-z0-9_-]{43}|fm(?:1[ar]|2)_[A-Za-z0-9+\/]{100,}={0,3})(?![A-Za-z0-9+\/=_-])/g },
       // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
       // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
       // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -6636,7 +6648,7 @@ function formatPromptStamp(epoch2) {
   const two = (value) => String(value).padStart(2, "0");
   return `${two(date6.getMonth() + 1)}-${two(date6.getDate())} ${two(date6.getHours())}:${two(date6.getMinutes())}`;
 }
-var lastPathSegment = (path) => path?.split("/").filter(Boolean).at(-1) ?? null;
+var lastPathSegment = (path) => path?.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
 function parseRecordKey(key) {
   const parsed = JSON.parse(key);
   if (!Array.isArray(parsed)) throw new Error(`Record key is not an array: ${key}`);

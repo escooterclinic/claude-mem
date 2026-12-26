@@ -19,6 +19,7 @@ import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/wo
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
 import { SEARCH_FIRST_HINT } from '../shared/search-first.js';
+import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -43,7 +44,7 @@ import { resolveWithinWorkspace } from '../services/smart-file-read/workspace-pa
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { marketplaceDirectoryCandidates } from '../shared/known-marketplace-location.js';
 import { dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -74,6 +75,8 @@ import {
   WORK_STATE_TOOL_NAMES,
 } from './mcp-tool-visibility.js';
 import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js';
+import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
+import { USER_SETTINGS_PATH } from '../shared/paths.js';
 import { repoIndexTraceEnabled, repositoryTrace } from '../shared/repository-recall.js';
 import { teamBrainConnection } from '../shared/teambrain.js';
 import { isWorkStateBatchEnabled, isWorkStateEnabled } from '../shared/work-state-setting.js';
@@ -841,11 +844,11 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'timeline',
-    description: 'Step 2: Get context around results. Params: anchor (observation ID) OR query (finds anchor automatically), depth_before, depth_after, project',
+    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Params: anchor OR query, depth_before, depth_after, project',
     inputSchema: {
       type: 'object',
       properties: {
-        anchor: { type: ['number', 'string'], description: 'Observation ID to center the timeline around (string ID in server runtime)' },
+        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime) or S-prefixed session summary ID (worker only)' },
         query: { type: 'string', description: 'Query to find anchor automatically' },
         depth_before: { type: 'number', description: 'Items before anchor (default 3)' },
         depth_after: { type: 'number', description: 'Items after anchor (default 3)' },
@@ -1121,19 +1124,24 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'team_search',
-    description: "Search what your team shared with TeamBrain: teammates' observations, plans and decisions across the projects they share. Params: query (required), limit.",
+    description: "Search what your team shared with TeamBrain: teammates' observations, plans and decisions across the projects they share. Params: query (required), limit, project.",
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'What to look for, up to 500 characters' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max results' },
+        project: { type: 'string', description: 'Optional project name to filter results' },
       },
       required: ['query'],
       additionalProperties: false,
     },
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => callWorker('/api/teambrain/search', {
-      body: { query: args?.query, limit: args?.limit },
+      body: {
+        query: args?.query,
+        limit: args?.limit,
+        ...(typeof args?.project === 'string' && args.project.trim() ? { project: args.project.trim() } : {}),
+      },
       text: true,
     }),
   },
@@ -1535,8 +1543,28 @@ function workStateEnabled(): boolean {
   return isWorkStateEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_ENABLED);
 }
 
+let cachedTeamBrainStamp: string | undefined;
+let cachedTeamBrainJoined: boolean | undefined;
+
 function teamBrainJoined(): boolean {
-  return teamBrainConnection(loadFromFileOnce()) !== null;
+  // Re-read settings.json when its file stamp changes so `teambrain join` / `leave`
+  // activates or hides team_brief / team_search immediately without an IDE restart.
+  let stamp = 'missing';
+  try {
+    const stat = statSync(USER_SETTINGS_PATH, { bigint: true });
+    stamp = `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+  } catch {
+    stamp = 'missing';
+  }
+  const envUrl = process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? '';
+  const fullStamp = `${stamp}|${envUrl}`;
+  if (cachedTeamBrainJoined !== undefined && cachedTeamBrainStamp === fullStamp) {
+    return cachedTeamBrainJoined;
+  }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  cachedTeamBrainStamp = fullStamp;
+  cachedTeamBrainJoined = teamBrainConnection(settings) !== null;
+  return cachedTeamBrainJoined;
 }
 
 /**
@@ -1556,13 +1584,15 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const runtime = selectRuntime();
-  const memoryInstructionsEnabled = loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
+  const settings = loadFromFileOnce();
+  const memoryInstructionsEnabled = settings.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
   const toolInstructions = mcpServerInstructions({
-    language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
+    language: ModeManager.getInstance().languageForMode(settings.CLAUDE_MEM_MODE),
     runtime,
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
+    workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
   const server = new Server(

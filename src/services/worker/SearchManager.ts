@@ -9,7 +9,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
-import { FormattingService, branchTag, tableCellText } from './FormattingService.js';
+import { FormattingService, branchTag, singleLineTitle, tableCellText } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
@@ -46,6 +46,23 @@ import { paths } from '../../shared/paths.js';
  * (`progressive-search.ts`); the direct route keeps a wider but finite window.
  */
 const TIMELINE_MAX_DEPTH = 50;
+
+/** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
+function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
+  const lines: string[] = [];
+  for (const [label, value] of [
+    ['Investigated', summary.investigated],
+    ['Learned', summary.learned],
+    ['Completed', summary.completed],
+    ['Next steps', summary.next_steps],
+    ['Notes', summary.notes],
+  ] as const) {
+    const text = value?.trim();
+    if (!text) continue;
+    lines.push(`> ${label}: ${singleLineTitle(text)}`);
+  }
+  return lines;
+}
 
 /**
  * Telemetry envelope for search_performed (see docs/public/telemetry.mdx).
@@ -201,6 +218,7 @@ export class SearchManager {
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
           lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(item.epoch)})${marker}`);
+          if (isAnchor) lines.push(...summaryAnchorDetails(sess));
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -459,6 +477,9 @@ export class SearchManager {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
+    if (args.includeScores !== undefined && ![true, false, 'true', 'false'].includes(args.includeScores)) {
+      throw new AppError('includeScores must be true or false', 400, 'INVALID_SEARCH_REQUEST');
+    }
     const state: ObservationSearchState = { status: 'not_requested' };
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
@@ -529,7 +550,11 @@ export class SearchManager {
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
+    let semanticDistances: Record<SearchCategory, Map<number, number>> | undefined;
+    let keywordMatchIds: Record<SearchCategory, Set<number>> | undefined;
     let semanticIncomplete = false;
+    let windowNotice = '';
+    const includeScores = args.includeScores === true || args.includeScores === 'true';
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -569,13 +594,11 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
-    // Relevance uses a fixed voting window. Date-ordered vector searches
-    // expand their candidate pool on deeper pages and still page per kind.
-    // Choose before retrieval so keyword fallback uses the same page boundary.
     const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
-    const pagesMergedIndex = (!textSearch || this.vectorSearch === null || !dateOrdered)
-      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+    const mixedTextIndex = format !== 'json' && format !== 'export' && !exactId
       && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const fixedDateWindow = mixedTextIndex && dateOrdered && textSearch;
+    const pagesMergedIndex = mixedTextIndex && pageOffset > 0;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
@@ -597,8 +620,10 @@ export class SearchManager {
       const offset = Number(options.offset || 0);
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const end = limit === undefined ? undefined : offset + limit;
+      const pageEnd = end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      const semanticLimit = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
       const candidates = {
-        ...options, offset: 0, limit: end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
+        ...options, offset: 0, limit: fixedDateWindow ? Math.min(pageEnd, semanticLimit) : pageEnd,
         query, searchType: category ?? 'all', obsType: effectiveObsType, concepts, files, hasToolError,
         orderBy: options.orderBy ?? 'relevance',
       };
@@ -610,7 +635,7 @@ export class SearchManager {
           // the already-resolved options.projects a second time.
           projects: normalized.projects,
           // Omitted-limit JSON searches historically expose the ranked window, or the page past it.
-          limit: end ?? Math.max(candidates.limit, SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES),
+          limit: fixedDateWindow ? semanticLimit : end ?? Math.max(candidates.limit, semanticLimit),
           // A typed relevance search ranks matches of any age, as its keyword
           // leg does; injection keeps the window (`recencyWindow`).
           ...(!dateOrdered && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
@@ -626,6 +651,9 @@ export class SearchManager {
       if (vectorResult) {
         vectorUsed = true;
         const { results, semanticContinuation } = vectorResult;
+        if (fixedDateWindow && Object.values(results).some(rows => rows.length >= semanticLimit)) {
+          windowNotice = `Search by meaning reached its limit of ${semanticLimit} matches per kind. Keyword matches are still included. Try a narrower date range or sort by relevance.`;
+        }
         semanticMatches = semanticContinuation ? {
           observations: [...results.observations, ...semanticContinuation.observations],
           sessions: [...results.sessions, ...semanticContinuation.sessions],
@@ -642,6 +670,8 @@ export class SearchManager {
             keepSemanticWindow: limit === undefined,
           });
         ({ observations, sessions, prompts } = supplemented.results);
+        semanticDistances = supplemented.semanticDistances ?? vectorResult.semanticDistances;
+        keywordMatchIds = supplemented.keywordMatchIds;
         strategy = supplemented.strategy === 'sqlite' ? 'fts' : supplemented.strategy === 'hybrid' ? 'hybrid' : 'vector';
         // In relevance order 'hybrid' means both legs ranked rows; in date order
         // it means keywords refilled a category search by meaning left empty.
@@ -761,8 +791,25 @@ export class SearchManager {
               };
             })
           : observations;
+        const attachScores = <T extends { id: number }>(category: SearchCategory, rows: T[]) => {
+          if (!includeScores) return rows;
+          const distMap = semanticDistances?.[category];
+          const kwSet = keywordMatchIds?.[category];
+          return rows.map(row => {
+            const rawDist = distMap?.get(row.id);
+            const hasSemantic = typeof rawDist === 'number' && Number.isFinite(rawDist);
+            const hasKeyword = !vectorUsed || (kwSet?.has(row.id) ?? false);
+            // Round to six decimal places so cosine distances serialize cleanly without float noise.
+            const semanticDistance = hasSemantic ? Math.round(rawDist * 1_000_000) / 1_000_000 : null;
+            const matchedBy = hasSemantic && hasKeyword ? 'both' : hasSemantic ? 'meaning' : 'keyword';
+            return { ...row, semanticDistance, matchedBy };
+          });
+        };
         return {
-          observations: exportedObservations, sessions, prompts, totalResults, query: query || '',
+          observations: attachScores('observations', exportedObservations),
+          sessions: attachScores('sessions', sessions),
+          prompts: attachScores('prompts', prompts),
+          totalResults, query: query || '',
           ...(keywordFailed && { keywordFailures }),
           ...(keywordFallback && { keywordFallback }),
         };
@@ -829,7 +876,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: failureNotice || `No results found matching "${query || ''}"`
+          text: [failureNotice || `No results found matching "${query || ''}"`, windowNotice].filter(Boolean).join('\n')
         }],
         ...(keywordFailed && { isError: true }),
         ...(keywordFallback && { keywordFallback }),
@@ -851,13 +898,13 @@ export class SearchManager {
     const promptCount = resultCount - observationCount - sessionCount;
     if (keywordFailed) lines.push(failureNotice);
     lines.push(`Found ${resultCount} result(s) matching "${query || ''}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
+    if (windowNotice) lines.push(windowNotice);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
       const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
       const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
       for (const result of dayResults) {
@@ -925,7 +972,7 @@ export class SearchManager {
     const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead } = normalized;
     const branchScope = await this.branchScopeFor(branchHead);
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
-    const scope = { project, projects: readKeys, platformSource };
+    const scope = { project, projects: readKeys, platformSource, branchScope };
     // A record anchor supplies the default project for its surrounding context.
     // Explicit scopes win; timestamp-only anchors have no project to infer.
     const readKeysForAnchor = (anchorProject: string): string[] => readKeys.length > 0
