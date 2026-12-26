@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### A stuck worker is replaced right away
+
+- **claude-mem no longer goes quiet after it ends a stuck worker.** It ended the worker, then took the one it had just killed for a running worker and didn't start a new one. Nothing was saved until something else started a worker. The replacement now starts straight away. (#8131, reported and traced by @Mingbling1 in #8128)
+
+### Codex
+
+- After a restart, a Codex subagent's tool calls stay with the project it had moved to, instead of going back to the one it started in. (#8130 by @wufei-png)
+- Codex turns now record which model you were using even when Codex hands over the answer directly, and claude-mem reads far less of the transcript to find it. (#8127 by @wufei-png)
+
+### Right project, right filters
+
+- Tools from apps that work without a folder, such as ODS, are saved under the project named when the session started, not under `unknown`. Records saved earlier don't move. (#8126 by @wufei-png)
+- `observer gaps --session` now respects the project and start-time filters. (#8125 by @wufei-png)
+
+## [17.20.7] - 2026-12-25
+
+### Long turns no longer stall the worker
+
+- **Saving an event stays fast however long the turn gets.** claude-mem keeps a searchable archive of each turn, and adding one event read every row the turn already had. In a turn with tens of thousands of events, such as one prompt running many subagents, the worker stopped answering and events were skipped. The archive now has an index for that lookup: with 70,000 rows in the turn, one event takes 0.16 ms instead of 155 ms. (#8124, reported and diagnosed by @Mingbling1 in #8123)
+- The index is built once, on the first event saved after updating. That took about a second on a 2 GB test database.
+
+## [17.20.6] - 2026-12-25
+
 ### Saving keeps up on a busy Windows PC
 
 - **claude-mem no longer starts git for every event.** The worker looked up the project of each event by starting git and waiting for it. On a busy Windows PC those waits piled up, hooks gave up and events were not saved. It now asks git once per folder and asks again when the folder's repository changes. My Work also opens with far fewer git starts. (#8122 by @LuckVd, reported by @Gekkeloetje in #8121 and @Lamona1226 in #8119)
