@@ -59,6 +59,10 @@ function changesSessionStartWorkState(invalidation: ContextInvalidation): boolea
 }
 /** Variants kept fresh at once; the oldest-learned one past this is dropped (and its file removed). */
 export const CONTEXT_CACHE_MAX_VARIANTS = 64;
+// A save in the parent invalidates every worktree. Bound that fan-out separately (#8154).
+// Four is the cap measured there: on ~700 merged aliases it took the reader from ~99% CPU to
+// ~1.5% idle, and 40 worktrees' refresh after a save fell from ~20 s to ~2 s (#8211).
+const MAX_WORKTREE_VARIANTS_PER_ROOT = 4;
 const CONTEXT_CACHE_INDEX_FILENAME = 'variants.json';
 
 export interface ContextVariantRender {
@@ -88,8 +92,8 @@ interface KnownVariant {
   learnedAtEpochMs: number;
   /** Lower-cased projectReadKeys of the last accepted body. */
   readKeys: Set<string>;
-  /** Additional projects a queued render is reading, until it finishes. */
-  renderReadKeys?: Set<string>;
+  /** Writes outside the old body's scope, to check against the scope the renderer returns. */
+  writesDuringRender?: Set<string>;
   /**
    * beginRenderSequence() of the last render whose result reached this
    * variant's file. A render that started earlier (lower sequence) finishing
@@ -108,6 +112,15 @@ interface PersistedVariantIndex {
 function checkoutVariantId(keys: ContextCacheKeys): string {
   const head = keys.branchHead;
   return contextCacheVariantId(head ? { ...keys, branchHead: { repoRoot: head.repoRoot, branch: head.branch, headSha: '' } } : keys);
+}
+
+/** Path-mode worktrees request [parent, parent/checkout]. A lone org/repo or a shared alias does not identify a parent. */
+function worktreeRoot({ projects }: ContextCacheKeys): string | undefined {
+  if (projects.length !== 2) return;
+  const [parent, checkout] = projects;
+  if (typeof parent !== 'string' || typeof checkout !== 'string') return;
+  const root = parent.toLowerCase();
+  if (checkout.toLowerCase().startsWith(root + '/')) return root;
 }
 
 export class ContextCacheService {
@@ -144,7 +157,8 @@ export class ContextCacheService {
   /** Load the known variants, drop orphaned files, listen for writes, and re-render everything once. */
   start(): void {
     // Oldest first, so a checkout's newest branch head is the one that stays.
-    for (const entry of this.readIndex().variants.sort((a, b) => a.learnedAtEpochMs - b.learnedAtEpochMs)) {
+    const { variants } = this.readIndex();
+    for (const entry of variants.sort((a, b) => a.learnedAtEpochMs - b.learnedAtEpochMs)) {
       this.dropSupersededHeads(entry.keys);
       this.variants.set(contextCacheVariantId(entry.keys), {
         keys: entry.keys,
@@ -153,7 +167,9 @@ export class ContextCacheService {
         lastPersistedRenderSequence: 0,
         lastRequestSequence: 0,
       });
+      this.trimWorktrees(entry.keys);
     }
+    if (this.variants.size < variants.length) this.writeIndex();
     this.removeOrphanedFiles();
     // Sync on but Realtime not joined yet: a previous worker's files may predate remote ops.
     if (!this.servable) for (const variant of this.variants.values()) this.removeFile(variant.keys);
@@ -205,6 +221,7 @@ export class ContextCacheService {
       if (this.otherHeads(keys).some(([, other]) => other.lastRequestSequence > requestSequence)) return;
       this.dropSupersededHeads(keys);
       this.variants.set(variantId, { keys, learnedAtEpochMs: this.now(), readKeys: new Set(), lastPersistedRenderSequence: 0, lastRequestSequence: requestSequence });
+      this.trimWorktrees(keys);
       this.evictOldestVariants();
       this.writeIndex();
       logger.debug('CONTEXT_CACHE', 'Learned a SessionStart context variant', { variantId, keys });
@@ -330,14 +347,14 @@ export class ContextCacheService {
       // Restored or refreshing variants may not know their full read scope
       // yet. Closing a task needs the same immediate eviction as a removal.
       const unresolvedScope = dropsFiles && (variant.readKeys.size === 0 || this.activeVariantIds.has(variantId));
-      if (unresolvedScope || invalidation.scope === 'all' || invalidation.scope.projects.some(project => {
-        const key = project.toLowerCase();
-        return variant.readKeys.has(key) || variant.renderReadKeys?.has(key);
-      })) {
+      if (unresolvedScope || invalidation.scope === 'all' ||
+          invalidation.scope.projects.some(project => variant.readKeys.has(project.toLowerCase()))) {
         this.pendingVariantIds.add(variantId);
         // Synchronous: the writer's HTTP route responds only after this returns.
         if (dropsFiles) this.removeFile(variant.keys);
         matched++;
+      } else if (variant.writesDuringRender) {
+        for (const project of invalidation.scope.projects) variant.writesDuringRender.add(project.toLowerCase());
       }
     }
     if (matched === 0) return;
@@ -402,22 +419,26 @@ export class ContextCacheService {
       const removalGenerationAtStart = this.removalGeneration;
       const renderSequenceAtStart = this.beginRenderSequence();
       this.activeVariantIds.add(variantId);
+      variant.writesDuringRender = new Set();
       try {
-        const readKeys = await this.options.expandProjectReadKeys(variant.keys.projects);
-        if (this.stopped || this.variants.get(variantId) !== variant) continue;
-        // Writes to the pending render's scope still queue a later refresh,
-        // without replacing the scope needed to invalidate the body on disk.
-        variant.renderReadKeys = new Set([...variant.keys.projects, ...readKeys].map(project => project.toLowerCase()));
         const render = await this.options.renderVariant(variant.keys);
         // A queued render owns this exact registry entry. Teardown or eviction
         // can remove it while the renderer awaits, and a later live request
         // may already have learned a replacement with the same cache key.
         if (this.stopped || this.variants.get(variantId) !== variant) continue;
+        // The renderer already resolved the merged projects it read. Only a
+        // block without that scope (e.g. the welcome hint) needs a lookup.
+        const readKeys = render.readKeys ?? await this.options.expandProjectReadKeys(variant.keys.projects);
+        if (this.stopped || this.variants.get(variantId) !== variant) continue;
         if (removalGenerationAtStart !== this.removalGeneration) {
           this.requeueAfterRemoval(variantId);
           continue;
         }
-        this.persistRender(variant, variant.keys, { ...render, readKeys: render.readKeys ?? readKeys }, renderedAtEpochMs, renderSequenceAtStart);
+        if (!this.persistRender(variant, variant.keys, { ...render, readKeys }, renderedAtEpochMs, renderSequenceAtStart)) continue;
+        if ([...variant.writesDuringRender].some(project => variant.readKeys.has(project))) {
+          this.pendingVariantIds.add(variantId);
+          this.scheduleRender();
+        }
       } catch (error) {
         if (this.stopped) continue;
         // The old file would now be wrong; remove it so the hook takes the live path.
@@ -437,7 +458,7 @@ export class ContextCacheService {
           this.removeFile(variant.keys);
         }
       } finally {
-        variant.renderReadKeys = undefined;
+        variant.writesDuringRender = undefined;
         this.activeVariantIds.delete(variantId);
       }
     }
@@ -451,8 +472,7 @@ export class ContextCacheService {
     renderSequenceAtStart?: number,
   ): boolean {
     if (!this.claimRenderSequence(variant, renderSequenceAtStart)) return false;
-    // The reader may observe changed project mappings after the queue's
-    // preliminary lookup. Its returned scope describes the accepted body.
+    // Keep the scope of the accepted body until another render replaces it.
     variant.readKeys = new Set([...keys.projects, ...(render.readKeys ?? [])].map(project => project.toLowerCase()));
     if (!render.cacheable || !this.servable) {
       this.removeFile(keys);
@@ -522,6 +542,17 @@ export class ContextCacheService {
     this.pendingVariantIds.delete(variantId);
     // An unrefreshed file would be served stale; remove it with its index entry.
     this.removeFile(variant.keys);
+  }
+
+  /** Trim the incoming root first so a fifth worktree cannot evict another project from a full cache. */
+  private trimWorktrees(keys: ContextCacheKeys): void {
+    const root = worktreeRoot(keys);
+    if (!root) return;
+    const siblings = [...this.variants].filter(([, variant]) => worktreeRoot(variant.keys) === root);
+    if (siblings.length <= MAX_WORKTREE_VARIANTS_PER_ROOT) return;
+    // Only session requests count as use. At boot every sequence is zero, so keep the newest learned.
+    siblings.sort(([, a], [, b]) => a.lastRequestSequence - b.lastRequestSequence || a.learnedAtEpochMs - b.learnedAtEpochMs);
+    this.evictVariant(...siblings[0]);
   }
 
   private evictOldestVariants(): void {

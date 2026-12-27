@@ -160,15 +160,16 @@ export function isToolUseCommitted(
     if (committed?.found === 1) return true;
   }
   if (tableExists(db, 'tool_uses')) {
+    // Tool IDs can repeat across platforms. Older rows can store an alias
+    // (e.g. claude-code) even though the recovery manifest uses the canonical name.
     const legacy = db
       .prepare(`
-        SELECT 1 AS found
+        SELECT platform_source
         FROM tool_uses
         WHERE content_session_id = ? AND tool_use_id = ? AND observation_id IS NOT NULL
-        LIMIT 1
       `)
-      .get(contentSessionId, toolUseId) as { found?: number } | null;
-    if (legacy?.found === 1) return true;
+      .all(contentSessionId, toolUseId) as Array<{ platform_source: string | null }>;
+    return legacy.some(row => normalizePlatformSource(row.platform_source) === normalized);
   }
   return false;
 }
@@ -573,6 +574,9 @@ export interface RecoveryTurnBatch {
     toolInput: string | null;
     toolResponse: string | null;
     cwd: string | null;
+    captureProject?: string;
+    agentId?: string;
+    agentType?: string;
     createdAtEpoch: number;
   }>;
 }
@@ -650,6 +654,24 @@ function boundField(raw: string | null, maxChars: number): string | null {
   return raw.length > maxChars ? retainTextHeadTail(raw, maxChars, 0).head : raw;
 }
 
+interface RecoverySource {
+  project: string | null;
+  cwd: string | null;
+  agent_id: string | null;
+  agent_type: string | null;
+}
+
+function recoverySourceColumns(db: Database): string {
+  return ['project', 'cwd', 'agent_id', 'agent_type']
+    .map(name => columnExists(db, 'tool_uses', name) ? name : 'NULL AS ' + name)
+    .join(', ');
+}
+
+// Mirror live Codex capture. Resolving the path again can name a different checkout.
+function recoveryCaptureProject(platformSource: string, row: RecoverySource): string | undefined {
+  return platformSource === 'codex' && row.cwd?.trim() && row.project ? row.project : undefined;
+}
+
 export function buildRecoveryManifest(
   db: Database,
   settings: SettingsDefaults,
@@ -721,7 +743,8 @@ export function buildRecoveryManifest(
     .filter((n): n is number => n !== null);
   const minPrompt = promptNumbers.length > 0 ? Math.min(...promptNumbers) : null;
   const maxPrompt = promptNumbers.length > 0 ? Math.max(...promptNumbers) : null;
-  const distinctTurns = new Set(promptNumbers).size;
+  const selectedPrompts = Array.from(new Set(promptNumbers), n => [n, prompts.get(n)]);
+  const distinctTurns = selectedPrompts.length;
   const boundary = {
     firstPromptNumber: minPrompt,
     ...loadPriorBoundaryIds(db, query.contentSessionId, minPrompt, normalizedSource),
@@ -729,9 +752,10 @@ export function buildRecoveryManifest(
 
   const payloadDigests: Array<{ id: number; toolUseId: string; digest: string }> = [];
   if (candidateIds.length > 0 && tableExists(db, 'tool_uses')) {
-    const payloadRows: Array<{
+    const payloadRows: Array<RecoverySource & {
       id: number;
       tool_use_id: string | null;
+      prompt_number: number;
       tool_name: string;
       tool_input: string | null;
       tool_response: string | null;
@@ -740,13 +764,16 @@ export function buildRecoveryManifest(
       const chunk = candidateIds.slice(offset, offset + RECOVERY_SQL_VARIABLE_CHUNK);
       const placeholders = chunk.map(() => '?').join(', ');
       payloadRows.push(...db
-        .prepare(`SELECT id, tool_use_id, tool_name, tool_input, tool_response FROM tool_uses WHERE id IN (${placeholders}) ORDER BY id ASC`)
+        .prepare(`SELECT id, tool_use_id, prompt_number, tool_name, tool_input, tool_response, ${recoverySourceColumns(db)} FROM tool_uses WHERE id IN (${placeholders}) ORDER BY id ASC`)
         .all(...chunk) as typeof payloadRows);
     }
     payloadRows.sort((a, b) => a.id - b.id);
     for (const row of payloadRows) {
+      const fields = [row.prompt_number, row.tool_name, row.tool_input, row.tool_response, row.cwd, row.agent_id, row.agent_type];
+      const captureProject = recoveryCaptureProject(normalizedSource, row);
+      if (captureProject) fields.push(captureProject);
       const digest = createHash('sha256')
-        .update(`${row.tool_name}\0${row.tool_input ?? ''}\0${row.tool_response ?? ''}`)
+        .update(JSON.stringify(fields))
         .digest('hex');
       payloadDigests.push({ id: row.id, toolUseId: row.tool_use_id ?? '', digest });
     }
@@ -761,6 +788,10 @@ export function buildRecoveryManifest(
       payloadDigests,
       committedIds,
       boundary,
+      // Sync can revise these rows in place. Bind only the text used for
+      // reconstruction, once per selected turn, and keep it out of the response.
+      selectedPrompts,
+      priorContextText: loadRecoveryPriorContext(db, boundary),
       maxPaidSends,
     }))
     .digest('hex');
@@ -785,39 +816,42 @@ export function buildRecoveryManifest(
   };
 }
 
-export function loadRecoveryReconstructionContext(
-  db: Database,
-  manifest: RecoveryManifest,
-): { priorContextText: string; turns: RecoveryTurnBatch[] } {
+function loadRecoveryPriorContext(db: Database, boundary: RecoveryManifest['boundary']): string {
   const priorParts: string[] = [];
-  if (manifest.boundary.priorSummaryId !== null && tableExists(db, 'session_summaries')) {
+  if (boundary.priorSummaryId !== null && tableExists(db, 'session_summaries')) {
     const sum = db
       .prepare('SELECT request, completed, learned FROM session_summaries WHERE id = ? LIMIT 1')
-      .get(manifest.boundary.priorSummaryId) as { request?: string | null; completed?: string | null; learned?: string | null } | null;
+      .get(boundary.priorSummaryId) as { request?: string | null; completed?: string | null; learned?: string | null } | null;
     if (sum) {
       const line = [sum.request, sum.completed, sum.learned].filter(Boolean).join(' | ');
       if (line) priorParts.push(`Summary: ${line}`);
     }
   }
-  if (manifest.boundary.priorObservationIds.length > 0 && tableExists(db, 'observations')) {
-    const placeholders = manifest.boundary.priorObservationIds.map(() => '?').join(', ');
+  if (boundary.priorObservationIds.length > 0 && tableExists(db, 'observations')) {
+    const placeholders = boundary.priorObservationIds.map(() => '?').join(', ');
     const obsRows = db
       .prepare(`SELECT title, narrative FROM observations WHERE id IN (${placeholders}) ORDER BY id ASC`)
-      .all(...manifest.boundary.priorObservationIds) as Array<{ title?: string | null; narrative?: string | null }>;
+      .all(...boundary.priorObservationIds) as Array<{ title?: string | null; narrative?: string | null }>;
     for (const obs of obsRows) {
       const line = [obs.title, obs.narrative].filter(Boolean).join(': ');
       if (line) priorParts.push(`Observation: ${line}`);
     }
   }
-  const priorContextText = truncateUtf8Bytes(priorParts.join('\n'), RECOVERY_PRIOR_CONTEXT_MAX_BYTES);
+  return truncateUtf8Bytes(priorParts.join('\n'), RECOVERY_PRIOR_CONTEXT_MAX_BYTES);
+}
 
+export function loadRecoveryReconstructionContext(
+  db: Database,
+  manifest: RecoveryManifest,
+): { priorContextText: string; turns: RecoveryTurnBatch[] } {
+  const priorContextText = loadRecoveryPriorContext(db, manifest.boundary);
   if (manifest.candidateIds.length === 0 || !tableExists(db, 'tool_uses')) {
     return { priorContextText, turns: [] };
   }
 
   const maxChars = observationFieldMaxChars(undefined);
   const prompts = loadSessionPrompts(db, manifest.platformSource, manifest.contentSessionId);
-  const rows: Array<{
+  const rows: Array<RecoverySource & {
     id: number;
     tool_use_id: string | null;
     tool_name: string;
@@ -832,7 +866,7 @@ export function loadRecoveryReconstructionContext(
     rows.push(...db
       .prepare(`
         SELECT id, tool_use_id, tool_name, tool_input, tool_response, prompt_number,
-               ${asMs('created_at_epoch')} AS created_at_epoch
+               ${recoverySourceColumns(db)}, ${asMs('created_at_epoch')} AS created_at_epoch
         FROM tool_uses
         WHERE id IN (${placeholders})
         ORDER BY prompt_number ASC, ${asMs('created_at_epoch')} ASC, id ASC
@@ -860,7 +894,10 @@ export function loadRecoveryReconstructionContext(
       toolName: row.tool_name,
       toolInput: boundField(row.tool_input, maxChars),
       toolResponse: boundField(row.tool_response, maxChars),
-      cwd: null,
+      cwd: row.cwd,
+      captureProject: recoveryCaptureProject(manifest.platformSource, row),
+      ...(row.agent_id ? { agentId: row.agent_id } : {}),
+      ...(row.agent_type ? { agentType: row.agent_type } : {}),
       createdAtEpoch: row.created_at_epoch,
     });
   }

@@ -20,11 +20,14 @@ import type { WorkerService } from '../../../worker-service.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { parseBranchHead } from '../../../../utils/git-head.js';
+import { resolveBranchScope, type BranchScope } from '../../../git/branch-visibility.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
 import { REJECTED_PARENT_REASON, promptHasRejectedParent, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
+import { withLinkedToolUses } from '../../../sqlite/tool-uses.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
@@ -88,6 +91,7 @@ const OBSERVATIONS_BATCH_MAX_IDS = 100;
 
 const observationsBatchSchema = z.object({
   ids: integerArrayLike.pipe(z.array(z.number().int()).max(OBSERVATIONS_BATCH_MAX_IDS)),
+  includeToolUseRefs: z.boolean().optional(),
   orderBy: z.enum(['date_desc', 'date_asc']).optional(),
   limit: z.number().int().positive().optional(),
   project: z.string().optional(),
@@ -342,7 +346,7 @@ export class DataRoutes extends BaseRouteHandler {
     res.json(withObservationMedia(observation, true));
   });
 
-  private handleGetObservationsByFile = this.wrapHandler((req: Request, res: Response): void => {
+  private handleGetObservationsByFile = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     // #2691 — `path` may be repeated (?path=abs&path=rel) to carry multiple
     // candidate forms (absolute, project-root-relative, cwd-relative) so the
     // query matches however PostToolUse stored the path. Paths can contain
@@ -362,7 +366,19 @@ export class DataRoutes extends BaseRouteHandler {
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
     const db = this.dbManager.getSessionStore().db;
-    const observations = getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource });
+    const lookup = (branchScope: BranchScope | null) =>
+      getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope });
+    let observations = lookup(null);
+    // As in search, another browser page must never choose a directory for git.
+    const head = isForeignBrowserRead(req) ? null : parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);
+    // The Read hook asks this for every file it opens. The filter only drops
+    // stamped rows, so without one there is nothing to ask git about.
+    if (head && observations.some(observation => observation.commit_sha)) {
+      const branchScope = await resolveBranchScope(null, {
+        head, setting: SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_BRANCH_SCOPED_MEMORY,
+      });
+      if (branchScope) observations = lookup(branchScope);
+    }
 
     res.json({ observations, count: observations.length });
   });
@@ -380,7 +396,8 @@ export class DataRoutes extends BaseRouteHandler {
     const readKeys = projectReadKeysFor(store, project, projects);
     const observations = store.getObservationsByIds(ids, { orderBy, limit, project, projects: readKeys, platformSource });
 
-    res.json(observations.map(observation => withObservationMedia(observation, true)));
+    const selected = req.body.includeToolUseRefs ? withLinkedToolUses(store.db, observations, readKeys) : observations;
+    res.json(selected.map(observation => withObservationMedia(observation, true)));
 
     // Agents open full observations here (MCP get_observations and the agent
     // plugins); the viewer doesn't call this route, and the Markdown note

@@ -7,7 +7,7 @@ import { historyContentId, isHistoryMemorySessionOf } from '../history-import/co
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { promptSearchProjectScopeSql, searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
+import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import {
@@ -23,13 +23,18 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
-import { parseFileList, replaceObservationFileIndex } from './observations/files.js';
+import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
   createToolUsesSchema,
   upsertToolUse as upsertToolUseRow,
   linkToolUsesToObservation as linkToolUsesToObservationRows,
+  isToolUseLinkedToObservation as isToolUseLinkedToObservationRow,
   getToolUsesByIds as getToolUsesByIdsRows,
+  getToolUseObservations as getToolUseObservationsRows,
+  getScriptCallObservations as getScriptCallObservationRows,
+  getCapturedToolUseIds as getCapturedToolUseIdRows,
+  type ToolUseObservationRow,
   queryToolUses as queryToolUsesRows,
   queryToolUseIndex as queryToolUseIndexRows,
   countToolUses as countToolUsesRows,
@@ -60,7 +65,7 @@ import {
   type DedupRuntimeConfig, type DedupCandidateStatus, type DedupCandidateVerdict,
 } from './dedup-store.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources } from '../../shared/platform-source.js';
-import { isSubagentEvent } from '../../shared/subagent-predicate.js';
+import { isSubagentEvent, mainAgentRowSql } from '../../shared/subagent-predicate.js';
 import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, getMainThreadPromptHistory, type ThreadPromptHistory } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
@@ -3888,12 +3893,17 @@ export class SessionStore {
     return upsertToolUseRow(this.db, input);
   }
 
+  isToolUseLinkedToObservation(contentSessionId: string, toolUseId: string, platformSource?: string): boolean {
+    return isToolUseLinkedToObservationRow(this.db, contentSessionId, toolUseId, platformSource);
+  }
+
   linkToolUsesToObservation(params: {
     contentSessionId: string;
     platformSource?: string;
     toolUseIds: string[];
     observationId: number;
     memorySessionId?: string | null;
+    batchObservationIds?: number[];
   }): number {
     return linkToolUsesToObservationRows(this.db, params);
   }
@@ -3907,6 +3917,18 @@ export class SessionStore {
 
   queryToolUses(filters: ToolUseQueryFilters = {}): ToolUseRow[] {
     return queryToolUsesRows(this.db, filters);
+  }
+
+  getToolUseObservations(query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] }): ToolUseObservationRow[] {
+    return getToolUseObservationsRows(this.db, query);
+  }
+
+  getCapturedToolUseIds(query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] }): string[] {
+    return getCapturedToolUseIdRows(this.db, query);
+  }
+
+  getScriptCallObservations(query: Parameters<typeof getScriptCallObservationRows>[1]): ToolUseObservationRow[] {
+    return getScriptCallObservationRows(this.db, query);
   }
 
   queryToolUseIndex(filters: ToolUseQueryFilters = {}): ToolUseIndexRow[] {
@@ -4663,6 +4685,11 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
+  /**
+   * `createdAtEpoch` is for a prompt ingested after it was said (a hook
+   * spool entry): it is dated when the producer saw it, so observations
+   * spooled after it are attributed to it. Omitted, it is now.
+   */
   saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();
@@ -4757,11 +4784,12 @@ export class SessionStore {
     if (sessionDbId !== undefined && !alreadyImported) {
       const texts = [text, ...(prompt.hookTextVariants ?? []).map(normalizeStoredPromptText).filter(Boolean)];
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
-        WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
+        WHERE session_db_id = ? AND origin_device_id IS NULL
+          AND (native_prompt_id IS NULL OR (? = 'codex' AND native_prompt_id GLOB 'codex-turn:*'))
           AND prompt_text IN (${texts.map(() => '?').join(', ')})
           AND ABS(${asMs('created_at_epoch')} - ?) <= ?
         ORDER BY ABS(${asMs('created_at_epoch')} - ?), id`)
-        .all(sessionDbId, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
+        .all(sessionDbId, platformSource, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
       const hookRow = hookRows.find(row => !prompt.claimedHookRowIds.has(row.id));
       if (hookRow) {
         prompt.claimedHookRowIds.add(hookRow.id);
@@ -5117,6 +5145,8 @@ export class SessionStore {
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
       /** The checkout the summary was requested on; observations carry their own. */
       summaryGitHead?: { branch: string | null; commitSha: string | null } | null;
+      /** A Stop can arrive after the tool responses for its turn have already been committed. */
+      includeTurnFiles?: boolean;
     } = {}
   ): {
     observationIds: number[];
@@ -5329,8 +5359,32 @@ export class SessionStore {
       let summaryUpdated = false;
       if (summary) {
         const rolledUp = rollupObservationFileLists(observations);
-        const filesRead = summary.files_read ?? rolledUp.files_read;
-        const filesEdited = summary.files_edited ?? rolledUp.files_edited;
+        const read = new Set(summary.files_read ?? rolledUp.files_read);
+        const edited = new Set(summary.files_edited ?? rolledUp.files_edited);
+
+        // A Stop claims its own message. Recover only files already saved for
+        // this local turn, never a reused observation from an earlier prompt.
+        if (options.includeTurnFiles && promptNumber !== undefined && promptNumber > 0) {
+          // Without statistics SQLite can choose the project index and scan
+          // the entire project's history on every Stop.
+          const stmt = this.cachedStatement(`
+            SELECT o.files_read, o.files_modified, o.metadata
+            FROM observations o INDEXED BY idx_observations_sdk_session
+            WHERE o.memory_session_id = ? AND o.prompt_number = ? AND o.project = ?
+              AND o.origin_device_id IS NULL AND ${mainAgentRowSql('o')}
+              AND (o.branch IS NULL OR ? IS NULL OR o.branch = ? OR o.commit_sha = ?)
+            ORDER BY o.id`);
+          const { branch = null, commitSha = null } = options.summaryGitHead ?? {};
+          const rows = streamRows(stmt, memorySessionId, promptNumber, project, branch, branch, commitSha);
+          for (const raw of rows) {
+            const row = raw as { files_read: string | null; files_modified: string | null; metadata: string | null };
+            if (projectToolErrorQualification(row.metadata).hasToolError) continue;
+            for (const path of parseIndexedFilePaths(row.files_read)) read.add(path);
+            for (const path of parseIndexedFilePaths(row.files_modified)) edited.add(path);
+          }
+        }
+        const filesRead = [...read];
+        const filesEdited = [...edited];
 
         const existingSummary = promptNumber
           ? (this.cachedStatement(
@@ -5581,7 +5635,7 @@ export class SessionStore {
     const additionalConditions: string[] = [];
     if (options.viewerSearch) additionalConditions.push(VISIBLE_USER_PROMPT_SQL);
 
-    const scope = promptSearchProjectScopeSql(this.db, options);
+    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
