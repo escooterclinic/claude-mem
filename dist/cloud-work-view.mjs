@@ -1618,6 +1618,10 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_GBRAIN_ENABLED: "false",
         CLAUDE_MEM_GBRAIN_BIN: "gbrain",
         CLAUDE_MEM_GBRAIN_SLUG_PREFIX: "claude-mem",
+        // The owner's personal AI folder (src/services/personal-ai/folder.ts).
+        // Empty means ~/personal-ai. File/env only: it decides where files about
+        // the owner's life are written and read.
+        CLAUDE_MEM_PERSONAL_AI_DIR: "",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -3284,7 +3288,7 @@ function commitSubjects(command) {
     };
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
+    const inline = matchArgument(new RegExp(String.raw`\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)(${SHELL_WORD})`));
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
     const text6 = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text6?.split("\n")[0]);
@@ -3533,8 +3537,8 @@ function pullRequestTitle(command, shell) {
     const title2 = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
     return title2?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"') ?? title2?.[2]?.replaceAll("''", "'") ?? title2?.[3];
   }
-  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
+  const title = command.match(new RegExp(String.raw`(?:--title(?:=|\s+)|\s-t\s+)(?!-)(${SHELL_WORD})`));
+  return title ? unquoteShellWord(title[1]) : void 0;
 }
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef: sourceRef2, shell }) {
   const creation = GH_PR_CREATE.exec(command);
@@ -3724,7 +3728,7 @@ function fileUrl(product) {
   const ref = product.sourceRef;
   return product.path && ref ? `/api/work-view/file/${ref.kind}/${ref.id}/${ref.index ?? 0}` : null;
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3776,6 +3780,7 @@ var init_work_product = __esm({
     unquote = (token) => token.replace(/^(["'])(.*)\1$/, "$2");
     matchingCommitSha = (left, right) => left.startsWith(right) || right.startsWith(left);
     BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+    SHELL_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+`;
     unquoteShellWord = (word) => word.replace(
       /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
       (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? single ?? escaped
@@ -3936,6 +3941,25 @@ var init_request_limits = __esm({
   }
 });
 
+// src/shared/text-truncation.ts
+function retainTextHeadTail(text6, headChars, tailChars) {
+  let headEnd = Math.min(text6.length, Math.max(0, Math.floor(headChars)));
+  let tailStart = Math.max(headEnd, text6.length - Math.max(0, Math.floor(tailChars)));
+  const splitsPair = (offset) => {
+    const before = text6.charCodeAt(offset - 1);
+    const after = text6.charCodeAt(offset);
+    return before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343;
+  };
+  if (splitsPair(headEnd)) headEnd--;
+  if (splitsPair(tailStart)) tailStart++;
+  return { head: text6.slice(0, headEnd), tail: text6.slice(tailStart) };
+}
+var init_text_truncation = __esm({
+  "src/shared/text-truncation.ts"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
@@ -3950,7 +3974,7 @@ function requestText(value, max = REQUEST_ASK_CHARS) {
   const text6 = (requestSection?.[1] ?? value).replace(/<(environment_context|instructions|system-reminder|turn_aborted|permissions|collaboration_mode|skills_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/^\s*#\s*AGENTS\.md instructions[^\n]*(?:\n|$)/gim, " ").replace(/<\/?pasted_content\b[^>]*>/gi, "").trim();
   if (/^\s*#{1,2}\s+Files mentioned by the user\s*:/i.test(text6)) return null;
   if (!text6 || /^\s*<(?:environment_context|instructions|system-reminder)\b/i.test(text6)) return null;
-  return text6.length > max ? `${text6.slice(0, max - 1).trimEnd()}…` : text6;
+  return text6.length > max ? `${retainTextHeadTail(text6, max - 1, 0).head.trimEnd()}…` : text6;
 }
 function isHumanActionRequest(value) {
   const text6 = requestText(value);
@@ -3972,13 +3996,15 @@ function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
   const goal = text6.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text6.split(/\n+/).map((line2) => line2.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line2) => line2.trim()).filter((line2) => line2 && !/^`{3,}[^`]*$/.test(line2));
+  const outsideCode = wordLines(text6.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ""));
+  const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}…`;
 }
 function placeholderTitleFromAsk(askText) {
@@ -4266,6 +4292,7 @@ var init_request_projection = __esm({
     init_work_product();
     init_session_project();
     init_request_limits();
+    init_text_truncation();
     REQUEST_MEDIA_PREVIEW_LIMIT = 4;
     ENGLISH_ACTION = /\b(?:make|build|create|implement|design|fix|investigate|audit|review|write|rewrite|show|see|find|search|explain|compare|help|convert|add|remove|update|rename|run|test|verify|deploy|analyze|analyse|read|tell|open|generate|ship|merge|commit|push|release|publish|set up|i want|i need|can you|could you|would you|how (?:can|do|does|is)|what (?:is|are|does|did)|why (?:is|are|does|did)|do we|do you|(?:is|are|seems?|looks?) (?:broken|failing|wrong)|doesn'?t work|not working)\b/i;
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
@@ -5932,6 +5959,7 @@ function judgedStatusFor(recordedStatus, judgedState) {
 var GROK_BUILD_PLATFORM_SOURCE = "grok-build";
 
 // src/services/work-view/agent-view.mjs
+init_text_truncation();
 var PROJECT_KEY = (value) => String(value ?? "").replace(/[A-Z]/g, (c) => c.toLowerCase());
 var PLATFORMS = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", "gemini-cli": "Gemini CLI", "antigravity-cli": "Antigravity CLI", [GROK_BUILD_PLATFORM_SOURCE]: "Grok Build", kimi: "Kimi", "hermes-cli": "Hermes", "pi-agent": "Pi" };
 var platformLabel = (platform) => PLATFORMS[platform] ?? compactText(platform, 48) ?? "Unassigned";
@@ -5940,10 +5968,11 @@ var fingerprint = (value) => JSON.stringify(Object.entries(value).sort(([a], [b]
 var callKey = (project, list2, fields) => JSON.stringify([PROJECT_KEY(project), list2, fingerprint(fields)]);
 var agentKey = (platform, session, agent) => JSON.stringify(["session", platform ?? "unknown", String(session ?? ""), agent ?? "unidentified"]);
 var lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? null, session, agent]);
+var toolLifecycleKey = (row) => lifecycleKey(row.platform_source, row.content_session_id, row.agent_id);
 function compactText(value, max = 260) {
   if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return null;
   const text6 = String(value).replace(/\s+/g, " ").trim();
-  return text6 ? text6.length > max ? `${text6.slice(0, max - 1).trimEnd()}…` : text6 : null;
+  return text6 ? text6.length > max ? `${retainTextHeadTail(text6, max - 1, 0).head.trimEnd()}…` : text6 : null;
 }
 function fieldText(fields, names, max = 260) {
   for (const name of names) {
@@ -5973,15 +6002,15 @@ function safeRead(database, sql, params = []) {
   }
 }
 var REQUEST_WINDOW_MS = 14 * 864e5;
-function readAgentLaunches(rows) {
+function readAgentLaunches(rows, history = null) {
   const launches = /* @__PURE__ */ new Map();
-  for (const row of rows) {
+  for (const row of [...rows].sort((a, b) => (b.created_at_epoch ?? 0) - (a.created_at_epoch ?? 0))) {
     const agentId = typeof row.agent_id === "string" && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
-    if (launches.has(key)) continue;
+    if (!history && launches.has(key)) continue;
     const isAsync = row.is_async === 1 || row.is_async === true || row.status === "async_launched";
-    launches.set(key, {
+    const launch = {
       toolUseId: row.id,
       promptNumber: row.prompt_number ?? null,
       launchedAtEpoch: row.created_at_epoch,
@@ -5990,9 +6019,20 @@ function readAgentLaunches(rows) {
       returnedAtEpoch: !isAsync && row.status === "completed" ? row.created_at_epoch : null,
       description: compactText(row.description, 160),
       prompt: compactText(row.prompt, 500)
-    });
+    };
+    if (!launches.has(key)) launches.set(key, launch);
+    if (history) {
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(launch);
+    }
   }
   return launches;
+}
+function launchForRecord(history, record2) {
+  return history?.find((launch) => {
+    if (record2.prompt_number != null && launch.promptNumber != null && launch.promptNumber > record2.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || record2.created_at_epoch == null || launch.launchedAtEpoch <= record2.created_at_epoch;
+  });
 }
 function launchRequest(launch) {
   if (!launch) return null;
@@ -6002,8 +6042,9 @@ function launchRequest(launch) {
 var DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1e3;
 function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
-  const launches = readAgentLaunches(agentLaunches);
-  const lastToolEpochs = new Map(agentToolActivity.map((row) => [lifecycleKey(row.platform_source, row.content_session_id, row.agent_id), Number(row.last_epoch) || 0]));
+  const launchHistory = /* @__PURE__ */ new Map();
+  const launches = readAgentLaunches(agentLaunches, launchHistory);
+  const lastToolEpochs = new Map(agentToolActivity.map((row) => [toolLifecycleKey(row), Number(row.last_epoch) || 0]));
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
   const sessionsByMemory = new Map(sessions.filter((session) => session.memory_session_id).map((session) => [session.memory_session_id, session]));
@@ -6093,6 +6134,8 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
       const label2 = platformLabel(platform);
       const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
       const isSubagent = Boolean(lifecycle && platform === "claude");
+      const launch = launches.get(lifecycle) ?? null;
+      const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
         id,
         kind: session ? "session" : owner ? "recorded-owner" : "unassigned",
@@ -6110,11 +6153,11 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
         identityEvidence: session ? "captured-session" : owner ? "explicit-owner-field" : agentId ? "recorded-agent-id" : "no-attribution",
         presence: { status: "unknown", isLive: null, evidence: "recorded-activity-only", lastActivityAt: null },
         isSubagent,
-        launch: launches.get(lifecycle) ?? null,
+        launch,
         work: [],
         activity: [],
-        // A tool call can resume a subagent before its next observation.
-        lastActivityEpoch: isSubagent ? lastToolEpochs.get(lifecycle) ?? 0 : 0
+        // A background launch can resume a stopped subagent before its first tool call.
+        lastActivityEpoch: isSubagent ? Math.max(lastToolEpochs.get(lifecycle) ?? 0, backgroundStart ?? 0) : 0
       });
     }
     const group = groups.get(id);
@@ -6168,8 +6211,10 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     else if (owner) ownerWork++;
     else unattributedWork++;
     const explicitRequest = fieldText(item.fields, ["request", "human_request", "user_request"], 500);
-    const requestKey = confirmedRequestKey(session, call?.prompt_number);
-    const request = { ...explicitRequest ?? requestFor(session, call?.prompt_number) ?? { text: compactText(item.name, 500), source: item.recordKind === "task" ? "task-label" : "list-label", sourceId: item.id, url: null }, key: requestKey };
+    const launch = group.isSubagent ? launchForRecord(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call) : null;
+    const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
+    const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
+    const request = { ...explicitRequest ?? inferred ?? { text: compactText(item.name, 500), source: item.recordKind === "task" ? "task-label" : "list-label", sourceId: item.id, url: null }, key: requestKey };
     const labeled = appliedLabel(item, workStateLabels?.labels);
     const jevField = (name) => {
       const found = name ? fieldText(item.fields, [name]) : null;
@@ -6254,7 +6299,10 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
       addActivity(group, { ...observationActivity, requestKey });
       continue;
     }
-    const launch = group.launch;
+    const history = launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId));
+    const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
+    const resumed = history?.length > 1 || group.launch?.isAsync && stop && group.launch.launchedAtEpoch > stop.stoppedAtEpoch;
+    const launch = resumed ? launchForRecord(history, observation) : group.launch;
     const launchKey = launch ? confirmedRequestKey(session, launch.promptNumber) : null;
     observationBucket(group, observation, session, launchRequest(launch), launchKey, JSON.stringify([group.id]), { withSummary: false });
     addActivity(group, { ...observationActivity, requestKey: launchKey });
@@ -6272,6 +6320,15 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     if (stop) evidence2.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: "work-state", id: stop.entryId } });
     if (group.launch?.returnedAtEpoch) evidence2.push({ evidence: "agent-call-returned", atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: "tool-use", id: group.launch.toolUseId } });
     return evidence2.filter((entry) => entry.atEpoch >= group.lastActivityEpoch).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+  }
+  const byConversation = new Map(sessions.map((session) => [conversationKey(session), session]));
+  for (const row of agentToolActivity) {
+    if (row.platform_source !== "claude" || !row.agent_id || row.last_epoch < now - REQUEST_WINDOW_MS) continue;
+    if (!launches.has(toolLifecycleKey(row))) continue;
+    const key = conversationKey(row);
+    const session = byConversation.get(key);
+    if (!session || ledger?.groups?.ignored?.[key] || groups.has(agentKey(row.platform_source, session.id, row.agent_id))) continue;
+    getGroup({ session, agentId: row.agent_id, project: session.project });
   }
   const promptsBySessionId = /* @__PURE__ */ new Map();
   for (const prompt of prompts) {
@@ -6867,22 +6924,7 @@ var SOLO_REQUESTER = "You";
 
 // src/ui/my-work/src/live/to-work-model.ts
 init_request_limits();
-
-// src/shared/text-truncation.ts
-function retainTextHeadTail(text6, headChars, tailChars) {
-  let headEnd = Math.min(text6.length, Math.max(0, Math.floor(headChars)));
-  let tailStart = Math.max(headEnd, text6.length - Math.max(0, Math.floor(tailChars)));
-  const splitsPair = (offset) => {
-    const before = text6.charCodeAt(offset - 1);
-    const after = text6.charCodeAt(offset);
-    return before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343;
-  };
-  if (splitsPair(headEnd)) headEnd--;
-  if (splitsPair(tailStart)) tailStart++;
-  return { head: text6.slice(0, headEnd), tail: text6.slice(tailStart) };
-}
-
-// src/ui/my-work/src/live/to-work-model.ts
+init_text_truncation();
 var THIS_COMPUTER = { id: "this-computer", name: "This computer", syncedMinutesAgo: 0, online: true };
 var UNRECORDED_AGENT = { id: "agent-not-recorded", tool: "other", name: "Agent not recorded", role: "Recorded work", deviceId: THIS_COMPUTER.id };
 var RECORDED_SESSION_ROLE = "Recorded session";
@@ -7566,12 +7608,13 @@ init_request_projection();
 init_work_product();
 
 // src/services/work-view/human-copy.mjs
+init_text_truncation();
 import { createHash as createHash9 } from "node:crypto";
 var HUMAN_COPY_MAX_CHARS = 18e3;
 function text4(value, max) {
   if (typeof value !== "string") return "";
   const clean = value.replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, Math.max(0, max - 1)).trimEnd()}…` : clean;
+  return clean.length > max ? `${retainTextHeadTail(clean, Math.max(0, max - 1), 0).head.trimEnd()}…` : clean;
 }
 function sourceRef(value) {
   if (!value || typeof value !== "object") return null;
@@ -27711,7 +27754,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
     }
     return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity2?.[field] === value.ref[field]) && (value.conversation == null || conversation(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
   }
-  if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
+  if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.prompt_number, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
   if (kind === "copy") {
     if (!/^[a-f0-9]{64}$/.test(value.fingerprint ?? "") || !object3(value.copy) || !optional2(value.generatedAt, epoch)) return false;
     try {
@@ -27813,6 +27856,16 @@ function localWorkValue(database, value, deviceId) {
 }
 var emptyLedger = () => ({ groups: { version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {}, suggestions: {} }, progress: {}, story: null, refresh: null, agentWrittenPromptIds: /* @__PURE__ */ new Set() });
 var sessionFields = ["project", "platform_source", "content_session_id", "memory_session_id", "user_prompt", "custom_title", "status", "started_at_epoch", "completed_at_epoch"];
+function groupRecords(rows, keyOf) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const row of rows ?? []) {
+    const key = keyOf(row);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
+}
 function applySharedProjection(database, shared, { ledger = null, records = {}, deviceId = "" } = {}) {
   const next = {
     ...emptyLedger(),
@@ -27823,6 +27876,7 @@ function applySharedProjection(database, shared, { ledger = null, records = {}, 
   };
   const copyEntries = /* @__PURE__ */ new Map();
   const excludedOpenings = /* @__PURE__ */ new Set();
+  const localLaunches = groupRecords(records.agentLaunches, conversationKey);
   const merged = { ...records, sessions: [...records.sessions ?? []], sharedAttributions: /* @__PURE__ */ new Map(), sharedProducts: [], agentLaunches: [...records.agentLaunches ?? []], agentToolActivity: [...records.agentToolActivity ?? []] };
   const ordered = values(shared).filter((record2) => !isReviewStackKind(record2.kind)).sort((a, b) => {
     const left = BigInt(a.revision ?? "0"), right = BigInt(b.revision ?? "0");
@@ -27903,7 +27957,10 @@ function applySharedProjection(database, shared, { ledger = null, records = {}, 
         if (id != null) merged.sharedAttributions.set(id, { ...attribution, session_db_id: session.id, memory_session_id: session.memory_session_id, content_session_id: session.content_session_id, agent_id: attribution.agentId, agent_type: attribution.agentType, prompt_number: attribution.promptNumber, created_at_epoch: attribution.atEpoch, shared: true });
       }
       merged.sharedProducts.push({ conversationKey: key, products: (value.products ?? []).filter((product) => sharedProduct(product) && (product.availability !== "origin-only" || product.originDeviceId === record2.writer)) });
-      for (const launch of value.launches ?? []) if (!merged.agentLaunches.some((row) => conversationKey(row) === key && row.agent_id === launch.agent_id)) merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      const localAgents = new Set(localLaunches.get(key)?.map((row) => row.agent_id));
+      for (const launch of value.launches ?? []) if (!localAgents.has(launch.agent_id)) {
+        merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      }
       for (const activity of value.activity ?? []) if (!merged.agentToolActivity.some((row) => conversationKey(row) === key && row.agent_id === activity.agent_id)) merged.agentToolActivity.push({ ...activity, platform_source: session.platform_source, content_session_id: session.content_session_id });
     }
   }

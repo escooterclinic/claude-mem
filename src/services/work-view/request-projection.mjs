@@ -5,6 +5,7 @@ import { canonicalJson } from '../sync/CanonicalContent.js';
 import { bucketFileAvailable, copyCoversSource, fileUrl, mergeProducts, productsFromDeliverable, productsFromObservation, productsFromToolUse, servableFile } from './work-product.mjs';
 import { NO_PROJECT, projectRoot } from './session-project.mjs';
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from './request-limits.mjs';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 // The card shows at most four thumbnails: the card strip in both existing
 // galleries shows four (MAX_CARD_THUMBNAILS in src/ui/viewer/utils/media.ts,
@@ -31,7 +32,7 @@ export function requestText(value, max = REQUEST_ASK_CHARS) {
     .trim();
   if (/^\s*#{1,2}\s+Files mentioned by the user\s*:/i.test(text)) return null;
   if (!text || /^\s*<(?:environment_context|instructions|system-reminder)\b/i.test(text)) return null;
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  return text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head.trimEnd()}…` : text;
 }
 
 export function isHumanActionRequest(value) {
@@ -67,17 +68,20 @@ export function humanRequestTitle(original) {
   const text = requestText(typeof original === 'string' ? original : original?.text);
   if (!text) return '';
   const goal = text.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
+  // Prefer the words around a pasted code block to the code itself.
+  const outsideCode = wordLines(text.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ''));
+  const lines = outsideCode.length ? outsideCode : wordLines(text);
   const first = goal?.[1] ?? lines[0] ?? '';
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? '') ? ` ${lines[1]}` : '';
   const line = `${first}${nextQuotedLine}`
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/^#{1,6}\s*/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+    .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(' ');
+  const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
 }
 

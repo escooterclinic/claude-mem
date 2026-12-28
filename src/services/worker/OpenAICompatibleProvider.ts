@@ -99,6 +99,12 @@ export interface ObserverRequestLabel {
    */
   generationId?: string;
   onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
+  /**
+   * The live session behind the request, for a provider that waits for an
+   * agent slot before sending: its abort cancels the wait, and its database id
+   * is what SessionRoutes looks a parked session up by. Local only, never sent.
+   */
+  slotOwner?: { sessionDbId: number; signal: AbortSignal };
 }
 
 /**
@@ -117,6 +123,7 @@ function generationLabel(session: ActiveSession, kind: ObserverRequestLabel['kin
     kind,
     sessionId: anonymousSessionId(session.contentSessionId),
     generationId: session.observerGenerationId,
+    slotOwner: { sessionDbId: session.sessionDbId, signal: session.abortController.signal },
   };
 }
 
@@ -697,9 +704,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       // The first event keeps its normal condensation/rendering path: the
       // batch budget only bounds the events appended after it.
       firstPrompt: renderObservationPrompt(prompt),
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => buildObservationPrompt({
         id: candidate._persistentId,
         tool_name: candidate.tool_name!,
@@ -919,15 +926,17 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       return true;
     }
 
+    const project = message.captureProject ?? session.project;
     const summaryPrompt = buildSummaryPrompt({
       id: session.sessionDbId,
       memory_session_id: session.memorySessionId,
-      project: session.project,
+      project,
       user_prompt: session.userPrompt,
       last_assistant_message: message.last_assistant_message || ''
     }, mode);
     const responseContext = {
       ...snapshotResponseContext(session),
+      project,
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
 
