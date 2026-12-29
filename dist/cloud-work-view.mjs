@@ -2444,11 +2444,13 @@ var init_redaction = __esm({
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
       shippo_token: (t) => t.includes("shippo_"),
       square_token: (t) => t.includes("EAAA") || t.includes("sq0"),
-      google_api_key: (t) => t.includes("AIza"),
+      google_api_key: (t) => t.includes("AIza") || t.includes("AQ.Ab"),
       pinecone_key: (t) => t.includes("pcsk_"),
       google_oauth_token: (t) => t.includes("ya29."),
       google_oauth_secret: (t) => t.includes("GOCSPX-"),
       duffel_token: (t) => t.includes("duffel_"),
+      mapbox_token: (t) => t.includes("sk.eyJ") || t.includes("tk.eyJ"),
+      mailgun_key: (t) => t.includes("key-"),
       gitlab_token: (t) => PREFILTER_GITLAB.test(t),
       huggingface_token: (t) => t.includes("hf_"),
       apify_token: (t) => t.includes("apify_api_"),
@@ -2569,7 +2571,7 @@ var init_redaction = __esm({
       // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
       // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
       { name: "readme_key", regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
-      { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
+      { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
       // to follow, so a Google key ending in `-` was not redacted at all and the
@@ -2584,7 +2586,7 @@ var init_redaction = __esm({
       { name: "anthropic_key", regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
       // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
       // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
-      { name: "slack_token", regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+      { name: "slack_token", regex: /\b(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|\bxoxd-[A-Za-z0-9%+\/=_-]{10,}/g },
       // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
       // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
       // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
@@ -2618,7 +2620,7 @@ var init_redaction = __esm({
       // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
       // `=` next to an `EAAA…` run means it is part of a longer base64 text.
       { name: "square_token", regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
-      { name: "google_api_key", regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+      { name: "google_api_key", regex: /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{40,})(?!\w)/g },
       // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
       // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
       // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
@@ -2636,6 +2638,15 @@ var init_redaction = __esm({
       // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
       // `Authorization: Bearer` headers print.
       { name: "duffel_token", regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
+      // Mapbox secret (`sk.`) and temporary (`tk.`) access tokens: a base64url JSON
+      // payload starting `eyJ`, a `.`, and a signature. MAPBOX_ACCESS_TOKEN lines,
+      // `mapboxgl.accessToken` and `?access_token=` URLs print them. Public `pk.`
+      // tokens are meant to ship in browser code, so they stay readable.
+      { name: "mapbox_token", regex: /\b(?:sk|tk)\.eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}(?![\w.-])/g },
+      // Mailgun private API keys (`key-` + 32 lowercase hex characters, the shape in
+      // Gitleaks `mailgun-private-api-token`), which MAILGUN_API_KEY lines and
+      // `curl --user 'api:key-…'` commands print.
+      { name: "mailgun_key", regex: /\bkey-[0-9a-f]{32}(?![\w-])/g },
       // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
       // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
       // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -2961,49 +2972,137 @@ var init_redaction = __esm({
 });
 
 // src/services/sync/diagnostic-redaction.ts
+function countUnquotedColons(jsonText) {
+  let count2 = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < jsonText.length; i++) {
+    const ch = jsonText.charCodeAt(i);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === 92) escaped = true;
+      else if (ch === 34) inString = false;
+    } else if (ch === 34) {
+      inString = true;
+    } else if (ch === 58) {
+      count2++;
+    }
+  }
+  return count2;
+}
+function mayBeJsonContainerOrString(input2) {
+  for (let i = 0; i < input2.length; i++) {
+    const ch = input2.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) continue;
+    return ch === 123 || ch === 91 || ch === 34;
+  }
+  return false;
+}
 function redactSyncDiagnostic(value, config2 = getRedactionConfig()) {
   if (!config2.enabled) return value;
   let remainingNodes = 5e4;
-  const text6 = (input2, keys = []) => {
-    if (!keys.length) return redactSensitive(input2, config2).redacted;
-    for (const key of keys) {
-      const redacted = redactJsonStrings({ [key]: input2 }, config2)[key];
-      if (redacted !== input2) return redacted;
+  const probeConfig = { ...config2, customPatterns: [], logMatches: false };
+  const keyFamilyCache = /* @__PURE__ */ new Map();
+  const keyFamily = (key) => {
+    const lower = key.toLowerCase();
+    const cached2 = keyFamilyCache.get(lower);
+    if (cached2 !== void 0) return cached2;
+    let family = "none";
+    if (redactJsonStrings({ [key]: KEY_PROBES.cookie }, probeConfig)[key] !== KEY_PROBES.cookie) {
+      family = "cookie";
+    } else if (redactJsonStrings({ [key]: KEY_PROBES.awsSecret }, probeConfig)[key] !== KEY_PROBES.awsSecret) {
+      family = "aws_secret_key";
+    } else if (redactJsonStrings({ [key]: KEY_PROBES.awsSession }, probeConfig)[key] !== KEY_PROBES.awsSession) {
+      family = "aws_session_token";
+    } else if (probeConfig.genericEnabled) {
+      const genericHit = redactJsonStrings({ [key]: KEY_PROBES.generic }, probeConfig)[key];
+      if (genericHit !== KEY_PROBES.generic) {
+        family = genericHit.includes("generic_password") ? "generic_password" : "generic_token";
+      } else if (redactJsonStrings({ [key]: KEY_PROBES.bearer }, probeConfig)[key] !== KEY_PROBES.bearer || redactJsonStrings({ [key]: KEY_PROBES.basic }, probeConfig)[key] !== KEY_PROBES.basic) {
+        family = "auth";
+      }
     }
-    return input2;
+    keyFamilyCache.set(lower, family);
+    return family;
+  };
+  const text6 = (input2, keys = []) => {
+    for (const key of keys) {
+      if (keyFamily(key) === "cookie") {
+        const redacted = redactJsonStrings({ [key]: input2 }, config2)[key];
+        if (redacted !== input2) return redacted;
+        break;
+      }
+    }
+    const base = redactSensitive(input2, config2).redacted;
+    if (!keys.length || WHOLE_REDACTION_MARKER.test(base)) return base;
+    let current = base;
+    const seenFamilies = /* @__PURE__ */ new Set();
+    const wholeValueKeys = [];
+    for (const key of keys) {
+      const family = keyFamily(key);
+      if (family === "none" || family === "cookie" || seenFamilies.has(family)) continue;
+      seenFamilies.add(family);
+      if (family !== "auth") wholeValueKeys.push(key);
+      current = redactJsonStrings({ [key]: current }, config2)[key];
+      if (WHOLE_REDACTION_MARKER.test(current)) return current;
+    }
+    if (current !== base || base === input2 || !wholeValueKeys.length) return current;
+    const shapeProbe = input2.replace(/[A-Za-z]/g, "a").replace(/[0-9]/g, "0");
+    for (const key of wholeValueKeys) {
+      const whole = redactJsonStrings({ [key]: shapeProbe }, probeConfig)[key];
+      if (WHOLE_REDACTION_MARKER.test(whole)) return whole;
+    }
+    return current;
   };
   const walk = (input2, depth, keys = []) => {
     if (depth > 32 || --remainingNodes < 0) return BUDGET_MARKER;
     if (typeof input2 === "string") {
-      if (input2.length > MAX_DIAGNOSTIC_CHARS) return redactSensitive(input2, config2).redacted;
-      try {
-        const parsed = JSON.parse(input2);
-        if (parsed !== null && (typeof parsed === "object" || typeof parsed === "string")) {
-          const sanitized = walk(parsed, depth + 1, keys);
-          const serialized = JSON.stringify(sanitized);
-          if (serialized !== JSON.stringify(parsed)) return serialized;
+      if (input2.length > MAX_DIAGNOSTIC_CHARS) return text6(input2, keys);
+      if (mayBeJsonContainerOrString(input2)) {
+        try {
+          const parsed = JSON.parse(input2);
+          if (parsed !== null && (typeof parsed === "object" || typeof parsed === "string")) {
+            const before = JSON.stringify(parsed);
+            const sanitized = walk(parsed, depth + 1, keys);
+            const serialized = JSON.stringify(sanitized);
+            if (serialized !== before || countUnquotedColons(input2) !== countUnquotedColons(before)) {
+              return serialized;
+            }
+          }
+        } catch {
         }
-      } catch {
       }
       return text6(input2, keys);
     }
     if (Array.isArray(input2)) return input2.length > remainingNodes ? BUDGET_MARKER : input2.map((item) => walk(item, depth + 1, keys));
     if (input2 && typeof input2 === "object") {
       const entries = Object.entries(input2);
-      if (entries.length > remainingNodes) return BUDGET_MARKER;
-      return Object.fromEntries(entries.map(([name, item]) => [text6(name, keys), walk(item, depth + 1, [name, ...keys])]));
+      if (entries.length * 2 > remainingNodes) return BUDGET_MARKER;
+      return Object.fromEntries(entries.map(([name, item]) => [
+        walk(name, depth + 1, keys),
+        walk(item, depth + 1, keys.includes(name) ? keys : [name, ...keys])
+      ]));
     }
     return input2;
   };
   return walk(value, 0);
 }
-var MAX_DIAGNOSTIC_CHARS, BUDGET_MARKER;
+var MAX_DIAGNOSTIC_CHARS, BUDGET_MARKER, WHOLE_REDACTION_MARKER, KEY_PROBES;
 var init_diagnostic_redaction = __esm({
   "src/services/sync/diagnostic-redaction.ts"() {
     "use strict";
     init_redaction();
     MAX_DIAGNOSTIC_CHARS = 1024 * 1024;
     BUDGET_MARKER = "<redacted type='diagnostic_budget'/>";
+    WHOLE_REDACTION_MARKER = /^<redacted type='[^']+'\/>$/;
+    KEY_PROBES = {
+      cookie: "aaaa",
+      awsSecret: "0".repeat(40),
+      awsSession: "0".repeat(100),
+      generic: "a".repeat(40),
+      bearer: "Bearer aaaaaaaa",
+      basic: "Basic aaaaaaaa"
+    };
   }
 });
 
@@ -3963,6 +4062,15 @@ var init_git_probe_timeout = __esm({
   }
 });
 
+// src/utils/git-head.ts
+var MAX_PACKED_REFS_BYTES;
+var init_git_head = __esm({
+  "src/utils/git-head.ts"() {
+    "use strict";
+    MAX_PACKED_REFS_BYTES = 512 * 1024;
+  }
+});
+
 // src/utils/worktree.ts
 var init_worktree = __esm({
   "src/utils/worktree.ts"() {
@@ -4024,6 +4132,7 @@ var init_project_name = __esm({
     init_paths();
     init_SettingsDefaultsManager();
     init_logger();
+    init_git_head();
     init_worktree();
     init_project_environments();
     PROJECT_NAME_SOURCE_SETTING = "CLAUDE_MEM_PROJECT_NAME_SOURCE";
@@ -4457,7 +4566,7 @@ var init_request_projection = __esm({
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
     NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
     ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
-    CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
+    CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|(?<=[。！？])(?![。！？"'\p{Final_Punctuation}\p{Close_Punctuation}]|$)|;\s/gu;
     isConversationKey = (value) => {
       try {
         const parsed = JSON.parse(value);
@@ -5150,12 +5259,13 @@ var init_shared_records = __esm({
 });
 
 // src/services/work-view/work-state-status.mjs
-var CLOSED_STATUSES, isClosedWorkStateStatus;
+var CLOSED_STATUSES, isClosedWorkStateStatus, closeByIdFields;
 var init_work_state_status = __esm({
   "src/services/work-view/work-state-status.mjs"() {
     "use strict";
     CLOSED_STATUSES = /* @__PURE__ */ new Set(["done", "dropped"]);
     isClosedWorkStateStatus = (status) => status != null && CLOSED_STATUSES.has(String(status).toLowerCase());
+    closeByIdFields = (fields, task) => ({ ...fields, task, status: fields.status ?? "done" });
   }
 });
 
@@ -6115,6 +6225,9 @@ function judgedStatusFor(recordedStatus, judgedState) {
   return status === recorded ? null : status;
 }
 
+// src/services/work-view/agent-view.mjs
+init_work_state_status();
+
 // src/shared/platform-source.ts
 var GROK_BUILD_PLATFORM_SOURCE = "grok-build";
 
@@ -6200,7 +6313,7 @@ function launchRequest(launch) {
   return text6 ? { text: text6, source: "agent-launch", sourceId: launch.shared ? null : launch.toolUseId, url: launch.shared ? null : `/api/work-view/evidence/tool-use/${launch.toolUseId}` } : null;
 }
 var DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1e3;
-function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
+function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot = projectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
   const launchHistory = /* @__PURE__ */ new Map();
   const launches = readAgentLaunches(agentLaunches, launchHistory);
@@ -6272,6 +6385,11 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
     if (!summaryByKey.has(key)) summaryByKey.set(key, summary);
   }
   const callsByKey = /* @__PURE__ */ new Map();
+  const worktreeClosesByKey = /* @__PURE__ */ new Map();
+  const addCall = (index, key, call) => {
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(call);
+  };
   for (const call of calls) {
     let input2;
     try {
@@ -6280,9 +6398,12 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
       continue;
     }
     if (!input2?.list || !input2.fields || typeof input2.fields !== "object" || Array.isArray(input2.fields)) continue;
-    const key = callKey(call.project, input2.list, input2.fields);
-    if (!callsByKey.has(key)) callsByKey.set(key, []);
-    callsByKey.get(key).push(call);
+    const { close_task_id: closeId, ...rest } = input2.fields;
+    const target = eventsById.get(closeId);
+    if (closeId !== void 0 && (target?.listName !== input2.list || String(rest.task ?? target.task) !== target.task)) continue;
+    const fields = closeId === void 0 ? rest : closeByIdFields(rest, target.task);
+    addCall(callsByKey, callKey(call.project, input2.list, fields), call);
+    if (String(fields.task ?? "") !== "" && isClosedWorkStateStatus(fields.status)) addCall(worktreeClosesByKey, callKey(getProjectRoot(call.project), input2.list, fields), call);
   }
   const groups = /* @__PURE__ */ new Map();
   const activity = [];
@@ -6344,7 +6465,10 @@ function buildAgentView(state, records, { now = Date.now(), workLimit = 240, act
   }
   const candidates = workStateItems(state).sort((a, b) => b.updatedAtEpoch - a.updatedAtEpoch).slice(0, workLimit);
   function uniqueCall(event2) {
-    const matches = (callsByKey.get(callKey(event2.originProject ?? event2.project, event2.listName, event2.fields)) ?? []).filter((call) => Math.abs(call.created_at_epoch - event2.atEpoch) <= 5e3);
+    const key = callKey(event2.originProject ?? event2.project, event2.listName, event2.fields);
+    const near = (index) => (index.get(key) ?? []).filter((call) => Math.abs(call.created_at_epoch - event2.atEpoch) <= 5e3);
+    const own2 = near(callsByKey);
+    const matches = own2.length > 0 ? own2 : near(worktreeClosesByKey);
     return matches.length === 1 ? matches[0] : records.sharedAttributions?.get(event2.id) ?? null;
   }
   const eventsByItem = /* @__PURE__ */ new Map();

@@ -165,14 +165,14 @@ var SECRET_PATTERNS = [
   // Shippo API tokens
   /(?<=\\[nrt]|\b)(?<![+/])EAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|(?<=\\[nrt]|\b)sq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g,
   // Square access tokens and application secrets
-  /(?<=\\[nrt]|\b)gh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /(?<=\\[nrt]|\b)(?:gh[pousr]_[A-Za-z0-9]{20,}\b|ghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-])/g,
   // GitHub tokens
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,
   // GitHub fine-grained PATs
   /(?<=\\[nrt]|\b)glpat-[A-Za-z0-9_-]{20,}\b/g,
   // GitLab PATs
-  /(?<=\\[nrt]|\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g,
-  // Slack tokens, incl. refresh (xoxe-) and app-level (xapp-)
+  /(?<=\\[nrt]|\b)(?:(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|xoxd-[A-Za-z0-9%+\/=_-]{10,})/g,
+  // Slack tokens, incl. refresh (xoxe-), app-level (xapp-) and browser session (xoxc-, xoxd-)
   /(?<=\\[nrt]|\b)(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g,
   // Sourcegraph access tokens and Cody keys
   /(?<=\\[nrt]|\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g,
@@ -189,7 +189,7 @@ var SECRET_PATTERNS = [
   // keys in Azure connection strings
   /(?<=\\[nrt]|\b)rdme_[a-z0-9]{70}(?!\w)/g,
   // ReadMe API keys
-  /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,
+  /(?<=\\[nrt]|\b)(?:AIza[0-9A-Za-z_-]{35}\b|AQ\.Ab[0-9A-Za-z_-]{40,})/g,
   // Google API keys
   /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,
   // Pinecone API keys
@@ -223,6 +223,10 @@ var SECRET_PATTERNS = [
   // Google OAuth client secrets
   /(?<=\\[nrt]|\b)duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g,
   // Duffel API tokens
+  /(?<=\\[nrt]|\b)(?:sk|tk)\.eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}(?![\w.-])/g,
+  // Mapbox secret and temporary tokens
+  /(?<=\\[nrt]|\b)key-[0-9a-f]{32}(?![\w-])/g,
+  // Mailgun private API keys
   /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g,
   // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,

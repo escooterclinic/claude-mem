@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { SessionStore } from '../sqlite/SessionStore.js';
-import { readArchivedTurn } from '../sqlite/transcript-archive.js';
+import { readArchivedTurnEvents } from '../sqlite/transcript-archive.js';
 import { getTranscriptChunks } from '../sqlite/transcript-segments.js';
 import { MEDIA_PROMPT_PLACEHOLDER, normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../shared/conversation-observation-types.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { scanPace } from './scan-pace.js';
 import { nativeTitansTurns } from './titans-native.js';
 
 export interface Candidate {
@@ -31,12 +32,15 @@ export async function* candidates(store: SessionStore, through: number, excluded
   let cursor = 0;
   const page = store.db.query<{ id: number }, [number, number]>(
     'SELECT id FROM user_prompts WHERE id > ? AND id <= ? ORDER BY id LIMIT 128');
+  const pace = scanPace();
   while (cursor < through && !stop()) {
     const rows = page.all(cursor, through);
     if (!rows.length) break;
-    for (const { id } of rows) yield { promptId: id, missing };
+    for (const { id } of rows) {
+      await pace();
+      yield { promptId: id, missing };
+    }
     cursor = rows[rows.length - 1].id;
-    await new Promise<void>(resolve => setImmediate(resolve));
   }
   if (missing.size && !stop()) {
     for await (const native of nativeTitansTurns(store, excluded, home, missing, stop)) {
@@ -55,7 +59,7 @@ function words(store: SessionStore, a: Anchor, candidate: Candidate) {
   let userText = '', assistantText = '', cursor = 0;
   let previous = 0, parts = 0;
   do {
-    const page = readArchivedTurn(store.db, { projects: [project], sessionDbId, promptNumber, cursor, limit: 64 });
+    const page = readArchivedTurnEvents(store.db, { projects: [project], sessionDbId, promptNumber, cursor, limit: 64 });
     for (const e of page.events) {
       if (e.part !== previous || (e.part && e.parts !== parts)) return;
       parts = e.parts;
@@ -89,7 +93,7 @@ function words(store: SessionStore, a: Anchor, candidate: Candidate) {
 
 const types = CONVERSATION_OBSERVATION_TYPE_IDS;
 export function readCandidate(store: SessionStore, candidate: Candidate, excluded: string,
-  account: string | undefined, automatic: boolean) {
+  account: string | undefined) {
   const { db } = store;
   const a = db.query<Anchor, [number]>(`
     SELECT s.id sessionDbId, s.content_session_id contentSessionId, s.memory_session_id memoryId,
@@ -107,7 +111,6 @@ export function readCandidate(store: SessionStore, candidate: Candidate, exclude
   // Setup-only imports can be local to an account or device. Do not turn
   // them into syncable memories unattended without their workspace grant.
   if (a.grantAccount && a.grantAccount !== account) return;
-  if (automatic && a.nativeId?.startsWith('transcript:') && !a.grantAccount) return;
   const key = 'titans:v1:' + createHash('sha256').update(JSON.stringify([
     a.platformSource, a.contentSessionId, a.promptNumber, a.at,
   ])).digest('hex');

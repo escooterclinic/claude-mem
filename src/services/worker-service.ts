@@ -467,6 +467,7 @@ export class WorkerService implements WorkerRef {
   private initializationComplete: Promise<void>;
   private resolveInitialization!: () => void;
 
+  private claudeLastAnswered = false;
   private lastAiInteraction: {
     timestamp: number;
     success: boolean;
@@ -569,6 +570,7 @@ export class WorkerService implements WorkerRef {
                 ...(this.lastAiInteraction.error && { error: this.lastAiInteraction.error }),
               }
             : null,
+          claudeLastAnswered: this.claudeLastAnswered,
         };
       },
       preBodyParserRoutes: [
@@ -1677,8 +1679,8 @@ export class WorkerService implements WorkerRef {
         },
       });
       // SessionStore has finished its Layer 3 migrations. Freeze only the
-      // prompt boundary here. Fresh live turns are outside the automatic count,
-      // which only shows how many turns wait and never sends them.
+      // prompt boundary here. It decides whether the one notice about past
+      // turns is shown, and nothing is counted or sent by itself.
       this.titansBackfill = new TitansBackfill({
         store: this.dbManager.getSessionStore(),
         configured: () => this.sessionManager.getConversationObserver(),
@@ -2161,6 +2163,7 @@ export class WorkerService implements WorkerRef {
       provider: result.provider,
       ...(result.error ? { error: result.error } : {}),
     };
+    if (result.provider === 'claude') this.claudeLastAnswered = result.success;
   }
 }
 

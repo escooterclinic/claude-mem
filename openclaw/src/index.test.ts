@@ -613,6 +613,28 @@ describe("Observation I/O event handlers", () => {
     assert.equal(searched(), "/api/search/observations?query=port%204019&limit=3");
   });
 
+  it("claude-mem-timeline binds a single trailing depth to depth_before and preserves numeric queries", async () => {
+    const { api, getCommand } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    const handler = getCommand("claude-mem-timeline").handler;
+    const ctx = (args: string) => ({ args, channel: "telegram", isAuthorizedSender: true, commandBody: "", config: {} });
+    const requested = () => receivedRequests.filter((r) => r.url.startsWith("/api/timeline/by-query")).at(-1)!.url;
+
+    for (const [args, expectedQuery, expectedUrl] of [
+      ["jwt", "jwt", "/api/timeline/by-query?query=jwt&depth_before=5&depth_after=5"],
+      ["4019", "4019", "/api/timeline/by-query?query=4019&depth_before=5&depth_after=5"],
+      ["jwt 10", "jwt", "/api/timeline/by-query?query=jwt&depth_before=10&depth_after=5"],
+      ["fix auth 8", "fix auth", "/api/timeline/by-query?query=fix+auth&depth_before=8&depth_after=5"],
+      ["4019 10", "4019", "/api/timeline/by-query?query=4019&depth_before=10&depth_after=5"],
+      ["jwt 3 7", "jwt", "/api/timeline/by-query?query=jwt&depth_before=3&depth_after=7"],
+      ["fix auth 3 7", "fix auth", "/api/timeline/by-query?query=fix+auth&depth_before=3&depth_after=7"],
+    ] as const) {
+      const result = await handler(ctx(args));
+      assert.equal(requested(), expectedUrl, args);
+      assert.ok(result.startsWith(`Claude-Mem Timeline: "${expectedQuery}"`), result);
+    }
+  });
+
   it("claude_mem_status reports unreachable when worker is down", async () => {
     const { api, getCommand } = createMockApi({ workerPort: await unusedPort() });
     claudeMemPlugin(api);
@@ -643,6 +665,61 @@ describe("Observation I/O event handlers", () => {
       obsRequest!.body.contentSessionId,
       "should reuse contentSessionId for same sessionKey"
     );
+  });
+
+  for (const [scenario, first, second] of [
+    [
+      "two agents",
+      { agentId: "alice", sessionKey: "agent:alice:whatsapp:group:42" },
+      { agentId: "bob", sessionKey: "agent:bob:whatsapp:group:42" },
+    ],
+    [
+      "one agent on two accounts",
+      { agentId: "main", sessionKey: "agent:main:telegram:personal:direct:42" },
+      { agentId: "main", sessionKey: "agent:main:telegram:work:direct:42" },
+    ],
+  ] as const) {
+    it(`keeps resumed sessions separate on a shared channel for ${scenario}`, async () => {
+      const { api, fireEvent } = createMockApi({ workerPort, syncMemoryFile: false });
+      claudeMemPlugin(api);
+
+      // Existing sessions resume after a gateway restart without another session_start.
+      await fireEvent("gateway_start", {});
+      await fireEvent("before_prompt_build", { currentUserMessage: "first" }, { ...first, channelId: "42" });
+      await fireEvent("before_prompt_build", { currentUserMessage: "second" }, { ...second, channelId: "42" });
+      const initIds = () => receivedRequests.filter((r) => r.url === "/api/sessions/init").map((r) => r.body.contentSessionId);
+      const [firstId, secondId] = initIds();
+      assert.ok(firstId && secondId);
+      assert.notEqual(firstId, secondId);
+
+      await fireEvent("after_tool_call", { toolName: "Read", result: "first result" }, first);
+      await fireEvent("agent_end", { messages: [] }, second);
+      const observation = () => receivedRequests.find((r) => r.url === "/api/sessions/observations");
+      await waitFor(() => Boolean(observation()));
+      assert.equal(observation()!.body.contentSessionId, firstId);
+      assert.equal(receivedRequests.find((r) => r.url === "/api/sessions/summarize")!.body.contentSessionId, secondId);
+
+      await fireEvent("session_end", {}, first);
+      await fireEvent("session_end", {}, { sessionKey: "unknown", channelId: "42" });
+      await fireEvent("after_compaction", {}, { channelId: "42" });
+      await fireEvent("before_prompt_build", { currentUserMessage: "continued" }, second);
+      assert.deepEqual(initIds(), [firstId, secondId, secondId, secondId]);
+
+      await fireEvent("session_end", {}, second);
+      await fireEvent("after_compaction", {}, { channelId: "42" });
+      assert.notEqual(initIds().at(-1), secondId, "the released channel must not reopen a retired session");
+    });
+  }
+
+  it("keeps conversation and channel aliases connected on hosts without a session key", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort }, LEGACY_OPENCLAW_HOST);
+    claudeMemPlugin(api);
+
+    await fireEvent("message_received", { content: "hello" }, { conversationId: "thread", channelId: "42" });
+    await fireEvent("before_agent_start", { prompt: "hello" }, { conversationId: "thread" });
+    await fireEvent("agent_end", { messages: [] }, { channelId: "42" });
+    assert.equal(receivedRequests.length, 2);
+    assert.equal(receivedRequests[0].body.contentSessionId, receivedRequests[1].body.contentSessionId);
   });
 });
 
