@@ -69,6 +69,16 @@ describe('me.md', () => {
     }
   });
 
+  it('adds a first entry under the words already in its section, so they stay nobody\'s lines', () => {
+    const text = `# Me\n\n## Food\n\nI am picky. Ask before you order.\n\n## ${PEOPLE}\n\nIn no order.\n`;
+    const food = addEntry(text, 'Food', { name: 'Plum jam', now: 'yes.' });
+    expect(food.text).toBe(text.replace('order.\n\n## ', 'order.\n\n- **Plum jam:** yes. <!-- id: plum-jam -->\n\n## '));
+    expect(entry(food.text, 'plum-jam')?.lines).toEqual([]);
+    const people = addEntry(text, PEOPLE, { name: 'Theo' });
+    expect(people.text).toBe(`${text}\n- **Theo:**  <!-- id: theo -->\n`);
+    expect(entry(setImportant(people.text, 'theo', true, day), 'theo')?.lines).toEqual(['  - January 4, 2027: I marked this important.']);
+  });
+
   it('gives names in any script an id of their own, the same one each time', () => {
     const names = ['音楽', '映画', 'Дима', 'Мила', '🎸', '🎹', '音楽 2', '映画 2'];
     expect(new Set(names.map(slug)).size).toBe(names.length);
@@ -236,6 +246,11 @@ describe('a bulk reply', () => {
     ['everything apart from politics', 'yes: everyday, patterns | no: Politics', 'shows'], ['everyday without pets', 'yes: everyday | no: Pets'], ['everyday not family', 'yes: everyday | no: Family'], ['everyday (no family)', 'yes: everyday | no: Family'],
     ['yes, but not family', 'yes: everyday, patterns | no: Family', 'shows'], ['everyday, but you can’t look at photos', 'yes: everyday | no: Photos'], ['everything but the private side', 'yes: everyday, patterns | no: private'],
     ['anything but health', 'yes: everyday, patterns | no: Health', 'shows'], ['nothing but food', 'yes: Food | no: everyday, patterns, private'], ["don't look at anything except food and music", 'yes: Food, Music | no: everyday, patterns, private'],
+    // "excluded" after the names closes them, as "excluding" before them does
+    ['everything, family excluded', 'yes: everyday, patterns | no: Family', 'shows'], ['yes, family and friends excluded', 'yes: everyday, patterns | no: Family, Friends', 'shows'],
+    ['everyday, work excluded', 'yes: everyday | no: Work'], ['family and friends are excluded', 'no: Family, Friends'], ['family excluded and friends included', 'no: Family | yes: Friends'],
+    ['everything excluded', 'no: everyday, patterns, private'], ['food, the rest is excluded', 'yes: Food | no: everyday, patterns, private'], ['all excluded except food', 'yes: Food | no: everyday, patterns, private'],
+    ['health excluded', 'no: Health'], ['everything, email excluded', 'yes: everyday, patterns | noplaces: Email', 'shows'], ['is anything excluded?', 'huh'], ['nothing excluded', 'huh'],
     // but, the other way round
     ['no family, but friends are fine', 'no: Family | yes: Friends'], ['everyday, but health is fine', 'yes: everyday, Health'], ['no private stuff, but you can look at health', 'no: private | yes: Health'], ['never money, but health yes', 'never: Money | yes: Health'],
     ['everyday but money is off limits', 'yes: everyday | never: Money'], ['everything but money is fine', 'yes: everyday, patterns | ask: Money', 'shows'],

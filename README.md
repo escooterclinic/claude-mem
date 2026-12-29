@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-18.0.1-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-18.1.0-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -78,9 +78,9 @@
 <br>
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=S2PkmU1lf4M"><img src="docs/public/tomorrow-i-promise.webp" alt="Watch the film: a brother and sister laugh at an old computer, making a dinosaur game" width="720"></a>
+  <a href="https://www.youtube.com/watch?v=g4_Xw3QWyEs"><img src="docs/public/tomorrow-i-promise.webp" alt="Watch the film: a brother and sister laugh at an old computer, making a dinosaur game" width="720"></a>
   <br>
-  <a href="https://www.youtube.com/watch?v=S2PkmU1lf4M"><b>Watch "Tomorrow, I Promise"</b></a>, then type <code>/me</code>.
+  <a href="https://www.youtube.com/watch?v=g4_Xw3QWyEs"><b>Watch "Tomorrow, I Promise"</b></a>, then type <code>/me</code>.
 </p>
 
 <table align="center">
@@ -150,7 +150,7 @@ npx claude-mem install
 
 The installer finds the agents on your machine and asks which ones to set up. Then just start working: observations stream in from your first prompt, and your second session in a project opens with memory from the first. (Copilot CLI, Goose, Roo Code, Warp, Zed and Amp get memory search only, so their sessions don't add to it.)
 
-Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. Your first trial needs no card. Add one later if you choose to continue at $12/month. Cloud Sync uses your current memory provider.
+Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. After your free trial it’s $12/month. Cancel anytime. Cloud Sync uses your current memory provider.
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 

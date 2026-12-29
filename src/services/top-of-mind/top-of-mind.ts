@@ -16,10 +16,10 @@
  *   beside the observations and never converted: the reader folds both stores
  *   by item id, and the later write wins.
  *
- * The timeline is the record. Top of mind is a filtered view of it: rules and
- * tools that are on and whose score is above zero, ranked, plus every how node
- * that is on. Repeats and opens push an item up, corrections push it down, and
- * time pushes everything down.
+ * The timeline is the record. Top of mind is a filtered view of it: every
+ * rule, tool and how node that is on. The score only orders it: repeats and
+ * opens push an item up, corrections push it down, and time pushes everything
+ * down. No count and no score takes an item out; only its off switch does.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
@@ -64,10 +64,11 @@ export type TopOfMindObservationEvent = typeof TOP_OF_MIND_OBSERVATION_EVENTS[nu
 /** How each event moves the score: +1, −1 or nothing (being shown isn't being used; a miss belongs to no item). */
 const EVENT_WEIGHT: Record<TopOfMindEventKind, 1 | -1 | 0> = { open: 1, repeat: 1, correction: -1, shown: 0, miss: 0 };
 
-/** At most this many rules and tools are top of mind at once. How nodes are never cut (the graph's top nodes are always in). */
-export const TOP_OF_MIND_MAX_ITEMS = 20;
-/** One line, in the owner's words. */
-export const TOP_OF_MIND_TEXT_MAX_CHARS = 280;
+/**
+ * A storage bound on an item's line, the same as the longest text a mark or an
+ * import request accepts, so nothing written through them is ever cut.
+ */
+export const TOP_OF_MIND_TEXT_MAX_CHARS = 2_000;
 /** Skill name, `observation:<43>` id or https link. Keeps a row's fields well under 2,000 characters. */
 export const TOP_OF_MIND_SKILL_MAX_CHARS = 600;
 /** A node key: lower-case words joined by `-`, levels joined by `/`. */
@@ -79,8 +80,6 @@ export const TOP_OF_MIND_MISS_JOB_MAX_CHARS = 200;
 const TITLE_MAX_CHARS = 120;
 const RULE_ID_MAX_CHARS = 200;
 const EVENT_TEXT_MAX_CHARS = 200;
-const MAX_LINKS = 20;
-const MAX_SOURCES = 20;
 
 const MS_PER_DAY = 86_400_000;
 /** The age floor: one hour, so a brand-new mark scores √24 rather than infinity. */
@@ -169,9 +168,9 @@ const text = (value: unknown, max: number): string | null =>
 const finite = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-/** One line, at most 280 characters: newlines and runs of spaces become one space. */
+/** One line: newlines and runs of spaces become one space. Never cut: a cut rule reads as a different rule. */
 export function topOfMindLine(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().slice(0, TOP_OF_MIND_TEXT_MAX_CHARS);
+  return value.replace(/\s+/g, ' ').trim();
 }
 
 export function isObservationDocId(value: unknown): value is string {
@@ -263,8 +262,9 @@ function parseEvent(fields: WorkStateFields): TopOfMindEvent | null {
   };
 }
 
-const stringList = (value: unknown, max: number, valid: (entry: string) => boolean): string[] =>
-  Array.isArray(value) ? [...new Set(value.filter((entry): entry is string => typeof entry === 'string' && valid(entry)))].slice(0, max) : [];
+/** Every valid entry, once each: a node's links and sources are never cut to a count. */
+const stringList = (value: unknown, valid: (entry: string) => boolean): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter((entry): entry is string => typeof entry === 'string' && valid(entry)))] : [];
 
 /** The `cmem_tom_v1` record a top-of-mind observation carries, as stored. */
 export interface TopOfMindObservationRecord {
@@ -288,10 +288,50 @@ export interface TopOfMindObservationRecord {
   key?: string | null;
   import?: TopOfMindImportStamp | null;
   job?: string;
+  /** A layer 3 run record, or what a learned how node came from (top-of-mind/layer3.ts). */
+  layer3?: TopOfMindLayer3Record;
   content_session_id?: string | null;
   prompt_number?: number | null;
   source_project?: string | null;
   platform_source?: string | null;
+}
+
+/**
+ * How a layer 3 step ended (the run record's `outcome`): `reobserved` when the
+ * miss's turn was handed to the memory observer; then `learned` (the observer
+ * wrote an observation, now a learned node), `nothing_found` (it wrote none)
+ * or `failed` (its answer was lost, or the node could not be saved);
+ * `turned_off_sources` when a learned node's sources were all deleted.
+ * `turned_off_cap` is only read: builds before the learned-node cap was
+ * removed wrote it, and nothing writes it now.
+ */
+export const TOP_OF_MIND_LAYER3_OUTCOMES = ['reobserved', 'learned', 'nothing_found', 'failed', 'turned_off_cap', 'turned_off_sources'] as const;
+export type TopOfMindLayer3Outcome = typeof TOP_OF_MIND_LAYER3_OUTCOMES[number];
+
+/**
+ * The `layer3` field. On a run record (event `layer3`): what the step did. On a
+ * learned how node's mark: the misses and archived events it came from. Local
+ * ids (events, turns, the tool use) mean something only on the device that wrote them.
+ */
+export interface TopOfMindLayer3Record {
+  /** The job the miss named. Run records only. */
+  job?: string;
+  /** The job's group key (topOfMindJobKey). */
+  key?: string;
+  outcome?: TopOfMindLayer3Outcome;
+  /** Every miss event on this device with this job's key. */
+  miss_event_ids?: string[];
+  /** The re-observation's tool use id in the observer's queue (`top-of-mind-layer3:<key>:<miss event id>`). */
+  tool_use_id?: string;
+  /** The session the re-observation was filed under (reobserved records). */
+  content_session_id?: string;
+  platform_source?: string;
+  /** Archived events (transcript_events ids on the writing device) handed to the observer. */
+  source_event_ids?: number[];
+  /** The archived turns those events belong to, on the writing device. */
+  source_turns?: Array<{ session_db_id: number; prompt_number: number }>;
+  /** The learned node's item id (run records of a learned or turned-off node). */
+  learned_item_id?: string | null;
 }
 
 export interface TopOfMindObservationRow { id: number; metadata: string | null; narrative: string | null; created_at_epoch: number }
@@ -320,6 +360,8 @@ function parseObservation(row: TopOfMindObservationRow): ParsedObservation | nul
   const eventId = text(record.event_id, 64);
   const atEpoch = finite(record.at_epoch) ?? finite(row.created_at_epoch);
   if (!eventId || atEpoch === null) return null;
+  // A layer 3 run record is timeline only: no item, no score.
+  if (record.event === 'layer3') return null;
   if (record.event === 'miss') {
     const job = text(record.job, TOP_OF_MIND_MISS_JOB_MAX_CHARS);
     if (!job) return null;
@@ -350,8 +392,8 @@ function parseObservation(row: TopOfMindObservationRow): ParsedObservation | nul
     skill: text(record.skill, TOP_OF_MIND_SKILL_MAX_CHARS), ruleId: text(record.rule_id, RULE_ID_MAX_CHARS),
     status: record.status, setBy: record.set_by, markedAtEpoch: atEpoch,
     node, parent: isTopOfMindNodeKey(record.parent) ? record.parent : null,
-    links: stringList(record.links, MAX_LINKS, isTopOfMindNodeKey),
-    sources: stringList(record.sources, MAX_SOURCES, isObservationDocId),
+    links: stringList(record.links, isTopOfMindNodeKey),
+    sources: stringList(record.sources, isObservationDocId),
     key: text(record.key, TOP_OF_MIND_NODE_MAX_CHARS), title: text(record.title, TITLE_MAX_CHARS),
     narrative: text(longer, TOP_OF_MIND_NARRATIVE_MAX_CHARS), importStamp: stamp, markObservationId: row.id,
   };
@@ -364,13 +406,26 @@ function parseObservation(row: TopOfMindObservationRow): ParsedObservation | nul
   return { type: 'item', item, event };
 }
 
-/** Every top-of-mind observation on this device after `afterId`, in arrival order (local id). */
-export function readTopOfMindObservationRows(db: Database, afterId = 0): TopOfMindObservationRow[] {
+/** The events that write an item: what a read of the items alone needs. Misses and layer 3 run records add none. */
+export const TOP_OF_MIND_ITEM_OBSERVATION_EVENTS: readonly TopOfMindObservationEvent[] = ['mark', 'repeat', 'correction'];
+
+/** A row's `cmem_tom_v1` value at `path`, in SQL. CASE keeps json_extract off a row whose metadata is not JSON. */
+export const topOfMindRecordSql = (path: string, column = 'metadata'): string =>
+  `CASE WHEN json_valid(${column}) THEN json_extract(${column}, '$.${TOP_OF_MIND_METADATA_KEY}${path ? `.${path}` : ''}') END`;
+
+/**
+ * Every top-of-mind observation on this device after `afterId`, in arrival
+ * order (local id). With `events`, only rows of those events: a read of the
+ * items alone leaves misses and layer 3 run records in SQLite, so the
+ * per-prompt check does not grow with them.
+ */
+export function readTopOfMindObservationRows(db: Database, afterId = 0, events?: readonly TopOfMindObservationEvent[]): TopOfMindObservationRow[] {
+  const filter = events ? `AND ${topOfMindRecordSql('event')} IN (SELECT value FROM json_each(?))` : '';
   return db.prepare(`
     SELECT id, metadata, narrative, created_at_epoch FROM observations
-    WHERE project = ? AND type = ? AND id > ?
+    WHERE project = ? AND type = ? AND id > ? ${filter}
     ORDER BY id
-  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, afterId) as TopOfMindObservationRow[];
+  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, afterId, ...(events ? [JSON.stringify(events)] : [])) as TopOfMindObservationRow[];
 }
 
 /** One observation row's item write, or null for a miss or a row this version doesn't read. */
@@ -397,7 +452,7 @@ interface Fold {
  * they are the older format). The latest write per item wins; the first one
  * keeps the marking time.
  */
-function foldTopOfMind(db: Database, localDeviceId: string): Fold {
+function foldTopOfMind(db: Database, localDeviceId: string, withMisses = false): Fold {
   const writes: Array<{ at: number; item: Omit<TopOfMindItem, 'firstMarkedAtEpoch'> }> = [];
   for (const entry of getWorkStateEntries(db, [TOP_OF_MIND_PROJECT], TOP_OF_MIND_ITEMS_LIST, localDeviceId)) {
     const parsed = parseItem(entry.fields);
@@ -406,7 +461,7 @@ function foldTopOfMind(db: Database, localDeviceId: string): Fold {
   const observationEvents: TopOfMindEvent[] = [];
   const misses: TopOfMindMiss[] = [];
   const seenEvents = new Set<string>();
-  for (const row of readTopOfMindObservationRows(db)) {
+  for (const row of readTopOfMindObservationRows(db, 0, withMisses ? undefined : TOP_OF_MIND_ITEM_OBSERVATION_EVENTS)) {
     const parsed = parseObservation(row);
     if (!parsed) continue;
     if (parsed.type === 'miss') {
@@ -433,7 +488,7 @@ function foldTopOfMind(db: Database, localDeviceId: string): Fold {
  * device's records and the ones pulled from other devices and cmem.ai.
  */
 export function readTopOfMind(db: Database, localDeviceId = ''): { items: TopOfMindItem[]; events: TopOfMindEvent[]; misses: TopOfMindMiss[] } {
-  const fold = foldTopOfMind(db, localDeviceId);
+  const fold = foldTopOfMind(db, localDeviceId, true);
   const events: TopOfMindEvent[] = [];
   const seen = new Set<string>();
   for (const entry of getWorkStateEntries(db, [TOP_OF_MIND_PROJECT], TOP_OF_MIND_EVENTS_LIST, localDeviceId)) {
@@ -531,18 +586,19 @@ const byScore = (newestPositive: Map<string, number>) => (a: RankedTopOfMindItem
   || (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0);
 
 /**
- * Top of mind's rules and tools: on and above zero, highest first, ties by the
- * newest positive event, then item_id; at most 20. How nodes are ranked apart
- * (rankTopOfMindHowNodes), because the graph's nodes are always in.
+ * Top of mind's rules and tools: every one that is on, highest score first,
+ * ties by the newest positive event, then item_id. The score orders them and
+ * never removes one: a corrected rule sinks, an old one fades, and both are
+ * still asked about. Only the off switch takes an item out. How nodes are
+ * ranked apart (rankTopOfMindHowNodes).
  */
 export function rankTopOfMind(
   items: readonly TopOfMindItem[],
   events: readonly TopOfMindEvent[],
   nowEpoch: number,
-  limit = TOP_OF_MIND_MAX_ITEMS,
 ): RankedTopOfMindItem[] {
   const { scored, newestPositive } = scoreAll(items.filter(item => item.kind !== 'how'), events, nowEpoch);
-  return scored.filter(item => item.score > 0).sort(byScore(newestPositive)).slice(0, limit);
+  return scored.sort(byScore(newestPositive));
 }
 
 /** Every how node that is on, scored and highest first, never cut by score or count ("the top nodes are always in top of mind"). */
@@ -678,6 +734,8 @@ export interface TopOfMindMarkInput {
   title?: string | null;
   narrative?: string | null;
   importStamp?: TopOfMindImportStamp | null;
+  /** What a learned how node came from. Only layer 3 passes it; any later write leaves it out. */
+  layer3?: TopOfMindLayer3Record | null;
 }
 
 export type TopOfMindMarkResult =
@@ -763,8 +821,8 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   const status = input.status ?? 'on';
   const skill = input.skill === undefined ? existing?.skill ?? null : nullable(input.skill?.replace(/\s+/g, ' '), TOP_OF_MIND_SKILL_MAX_CHARS);
   const ruleId = input.ruleId === undefined ? existing?.ruleId ?? null : nullable(input.ruleId, RULE_ID_MAX_CHARS);
-  const links = input.links === undefined || input.links === null ? existing?.links ?? [] : stringList(input.links, MAX_LINKS, isTopOfMindNodeKey);
-  const sources = input.sources === undefined || input.sources === null ? existing?.sources ?? [] : stringList(input.sources, MAX_SOURCES, isObservationDocId);
+  const links = input.links === undefined || input.links === null ? existing?.links ?? [] : stringList(input.links, isTopOfMindNodeKey);
+  const sources = input.sources === undefined || input.sources === null ? existing?.sources ?? [] : stringList(input.sources, isObservationDocId);
   const narrative = input.narrative === undefined ? existing?.narrative ?? null : nullable(input.narrative, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
   const setBy = input.setBy ?? 'agent';
   const nextTarget = target ?? existing?.observation ?? null;
@@ -778,6 +836,7 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
     item_id: itemId, kind: input.kind, status, set_by: setBy, text: line, title: nextTitle, skill, rule_id: ruleId,
     node: nextNode, parent: input.kind === 'how' ? nextParent : null, links, target: nextTarget, sources,
     key: key ?? existing?.key ?? null, import: importStamp,
+    ...(input.layer3 ? { layer3: input.layer3 } : {}),
   };
   const label = nextNode ?? line.split(' ').slice(0, 8).join(' ');
   const observationId = writeTopOfMindObservation(store, record, {

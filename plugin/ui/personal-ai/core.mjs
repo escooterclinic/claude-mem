@@ -83,7 +83,12 @@ export function addEntry(text, title, { name, now = '' }) {
   if (!s) rows.push(cr, `## ${title}${cr}`, cr, row);
   else {
     const under = rows.findIndex((r, i) => i > s.at && HEADING.test(r)), last = s.entries.filter(e => under < 0 || e.at < under).at(-1);
-    if (last) rows.splice(last.end + 1, 0, row); else rows.splice(s.at + 1, 0, cr, row);
+    if (last) rows.splice(last.end + 1, 0, row);
+    else {
+      // A first entry goes under the words already there. Above them, they would be read as its lines.
+      const words = rows.findLastIndex((r, i) => i > s.at && (under < 0 || i < under) && r.trim());
+      rows.splice((words < 0 ? s.at : words) + 1, 0, cr, row);
+    }
   }
   return { id, text: rows.join('\n') + '\n' };
 }
@@ -253,6 +258,7 @@ function settle(tokens, groups) {
     else if (/^(?:out|alone|quiet)$/.test(t.text) && (kept || left || says(last, 'is'))) no(t);
     else if (/^(?:private|personal)$/.test(t.text) && (says(last, 'is') || (kept && (before.some(covers) || /^(?:it|them|that|this)$/.test(before.at(-1).text))))) no(t); // not "keep private closed"
     else if (side && last?.part !== undefined) no(t); // "money private"
+    else if (t.text === 'excluded' && before.some(covers)) no(t); // "family excluded" closes what came before it
     else if (t.group !== undefined && after.some(covers) && (says(next, 'colon') || (side && after.find(x => !says(x, 'fill')).part !== undefined))) t.kind = 'title'; // "private: love" names one part, not the whole side
   });
   return tokens;

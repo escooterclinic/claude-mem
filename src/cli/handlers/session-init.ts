@@ -37,6 +37,8 @@ import { isServerClientError } from '../../services/hooks/server-client.js';
 import { readProjectModeId } from '../../utils/project-mode-file.js';
 import { branchHeadBody, readBranchHead } from '../../utils/git-head.js';
 import { isTopOfMindEnabled } from '../../services/top-of-mind/ask.js';
+import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
+import { refreshWindsurfWorkspaceContext } from '../../services/integrations/WindsurfHooksInstaller.js';
 
 interface SessionInitResponse {
   sessionDbId: number;
@@ -68,6 +70,7 @@ const defaultDependencies = {
   logServerFallback: defaultLogServerFallback,
   shouldTrackProject: defaultShouldTrackProject,
   readHookEnvironment: (): NodeJS.ProcessEnv => process.env,
+  refreshWindsurfContext: refreshWindsurfWorkspaceContext,
 };
 
 let dependencies = defaultDependencies;
@@ -204,6 +207,8 @@ interface TopOfMindQuery {
   observerClaudeConfigDir?: string | null;
   /** The prompt's number in its session, so a miss can name the prompt without storing it. */
   promptNumber?: number;
+  /** What Claude Code's 10,000-character context limit leaves for the note after the lines already in the block. */
+  noteMaxChars: number;
 }
 
 /**
@@ -559,6 +564,8 @@ const sessionInit = {
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
         ...(Number.isSafeInteger(promptNumber) && promptNumber > 0 ? { promptNumber } : {}),
+        // Past the limit Claude Code drops the whole block, so the note gets only the room the block has left.
+        noteMaxChars: Math.max(0, CONTEXT_OUTPUT_LIMIT - (additionalContext ? additionalContext.length + '\n\n'.length : 0)),
       }, sessionInitStartedAt, sessionInitTimeoutMs);
       if (topOfMind) additionalContext = [additionalContext, topOfMind].filter(Boolean).join('\n\n');
     }
@@ -577,6 +584,19 @@ const sessionInit = {
         undefined, additionalContext ?? '',
       );
       if (locations) additionalContext = [additionalContext, locations].filter(Boolean).join('\n\n');
+    }
+
+    if (!requireRecordedPrompt && input.platform === 'windsurf' && !initResult.skipped) {
+      const refreshTimeoutMs = Math.min(remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs), 2_000);
+      if (refreshTimeoutMs >= SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
+        try {
+          await dependencies.refreshWindsurfContext(cwd, refreshTimeoutMs);
+        } catch (error) {
+          logger.debug('HOOK', 'session-init: Windsurf context refresh failed, continuing without updating rules file', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
     }
 
     const asks = Array.isArray(initResult.teamAppAsks) ? initResult.teamAppAsks : [];

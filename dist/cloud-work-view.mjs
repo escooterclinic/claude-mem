@@ -1399,7 +1399,9 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_RULES_INJECT_MODE: "file",
         // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
         CLAUDE_MEM_TOP_OF_MIND: "true",
-        // Each prompt: one model call checks the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
+        // Each prompt: one model call checks the how-to graph and the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
+        CLAUDE_MEM_TOP_OF_MIND_LAYER3: "true",
+        // After a turn with a miss (its prompt, an agent's own top_of_mind call or an agent's empty memory search asked for a job no how-to node covers): the memory observer re-observes the turn and earlier archived turns through its own queue, and its observation is saved as a how-to node. 'false' = never
         CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
         // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
@@ -3532,13 +3534,134 @@ function createdBranchesFrom(command, out) {
   }
   return requested.filter((branch) => out.includes(`'${branch}'`)).map((branch) => ({ branch, repo: null, heads: [] }));
 }
-function pullRequestTitle(command, shell) {
-  if (shell === "PowerShell") {
-    const title2 = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
-    return title2?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"') ?? title2?.[2]?.replaceAll("''", "'") ?? title2?.[3];
+function shellArgs(text6, ps) {
+  const esc2 = ps ? "`" : "\\", stop = ps ? /[\s;|&><)}]/ : /[\s;|&><()]/;
+  const space = ps ? /(?:[ \t]|`\r?\n)+/y : /(?:[ \t]|\\\r?\n)+/y, redir = ps ? POWERSHELL_REDIRECTION : BASH_REDIRECTION;
+  const advance = (pattern, at) => {
+    pattern.lastIndex = at;
+    return pattern.exec(text6) ? pattern.lastIndex : at;
+  };
+  const skipSingle = (at) => ps ? advance(POWERSHELL_SINGLE_QUOTED, at) : text6.indexOf("'", at + 1) + 1 || text6.length;
+  const isHereString = (at) => ps && text6[at] === "@" && /^['"]\r?\n/.test(text6.slice(at + 1, at + 4));
+  const skipHereString = (at) => {
+    const end = advance(POWERSHELL_HERE_STRING, at);
+    return end > at ? end : text6.length;
+  };
+  const skipQuoted = (from) => {
+    for (let i = from; i < text6.length; i++) {
+      if (text6[i] === esc2) i += ps && text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 2 : 1;
+      else if (ps && text6[i] === '"' && text6[i + 1] === '"') i++;
+      else if (text6[i] === "$" && text6[i + 1] === "(") i = skipGroup(i + 2);
+      else if (!ps && text6[i] === "`") i = advance(BASH_BACKTICK, i) - 1;
+      else if (text6[i] === '"') return i;
+    }
+    return text6.length;
+  };
+  const skipGroup = (from) => {
+    let depth = 1;
+    const heredocs = [];
+    for (let i = from; i < text6.length; i++) {
+      const ch = text6[i];
+      if (!ps && ch === "\n" && heredocs.length) {
+        for (const { delim, stripTabs } of heredocs.splice(0)) while (i < text6.length) {
+          const nl = text6.indexOf("\n", i + 1), end = nl === -1 ? text6.length : nl;
+          const raw = text6.slice(i + 1, end).replace(/\r$/, "");
+          i = end;
+          if ((stripTabs ? raw.replace(/^\t+/, "") : raw) === delim) break;
+        }
+        continue;
+      }
+      if (ch === esc2) i += ps && text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 2 : 1;
+      else if (isHereString(i)) i = skipHereString(i) - 1;
+      else if (ch === "'") i = skipSingle(i) - 1;
+      else if (ch === '"') i = skipQuoted(i + 1);
+      else if (!ps && ch === "`") i = advance(BASH_BACKTICK, i) - 1;
+      else if (ch === "#" && (i === from || /[\s;|&(]/.test(text6[i - 1]))) {
+        const nl = text6.indexOf("\n", i + 1);
+        i = (nl === -1 ? text6.length : nl) - 1;
+      } else if (!ps && ch === "<" && text6[i + 1] === "<" && text6[i + 2] !== "<") {
+        HEREDOC_OP.lastIndex = i;
+        const match = HEREDOC_OP.exec(text6);
+        if (match) {
+          heredocs.push({ delim: unquoteShellWord(match[2]), stripTabs: match[1] === "-" });
+          i = HEREDOC_OP.lastIndex - 1;
+        }
+      } else if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0) return i;
+    }
+    return text6.length;
+  };
+  const readWord = (start) => {
+    let i = start;
+    while (i < text6.length) {
+      const ch = text6[i];
+      if (ch === esc2) {
+        const cont = text6[i + 1] === "\n" ? 2 : text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 3 : 0;
+        if (cont && (ps || i + cont >= text6.length || /[\s;|&><()]/.test(text6[i + cont]))) break;
+        i += cont || 2;
+      } else if (!ps && (ch === "<" || ch === ">") && text6[i + 1] === "(") i = skipGroup(i + 2) + 1;
+      else if (ps && ch === "(") i = skipGroup(i + 1) + 1;
+      else if (ch === "$" && text6[i + 1] === "(") i = skipGroup(i + 2) + 1;
+      else if (stop.test(ch)) break;
+      else if (isHereString(i)) i = skipHereString(i);
+      else if (ch === "'") i = skipSingle(i);
+      else if (ch === '"') i = skipQuoted(i + 1) + 1;
+      else if (!ps && ch === "`") i = advance(BASH_BACKTICK, i);
+      else i++;
+    }
+    return Math.min(i, text6.length);
+  };
+  const tokens = [];
+  for (let i = 0; (i = advance(space, i)) < text6.length; ) {
+    const afterRedir = advance(redir, i);
+    if (afterRedir > i) {
+      i = readWord(advance(space, afterRedir));
+      continue;
+    }
+    const ch = text6[i];
+    if (/[\n\r;|&)#]/.test(ch) || ch === "}" && (ps || i + 1 === text6.length || /[\s;|&)]/.test(text6[i + 1]))) break;
+    const end = readWord(i);
+    if (end === i) break;
+    tokens.push(text6.slice(i, end));
+    i = end;
   }
-  const title = command.match(new RegExp(String.raw`(?:--title(?:=|\s+)|\s-t\s+)(?!-)(${SHELL_WORD})`));
-  return title ? unquoteShellWord(title[1]) : void 0;
+  return tokens;
+}
+function pullRequestTitle(command, shell) {
+  const ps = shell === "PowerShell", unquote2 = ps ? unquotePowerShellWord : unquoteShellWord;
+  const tokens = shellArgs(command, ps);
+  let title;
+  const accept = (raw, attached = false) => {
+    if (raw && (attached || !raw.startsWith("-"))) {
+      title = unquote2(raw);
+      return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === "--") break;
+    if (token === "--title") {
+      if (accept(tokens[i + 1])) i++;
+    } else if (token.startsWith("--title=")) accept(token.slice("--title=".length), true);
+    else if (GH_PR_LONG_VALUE_FLAGS.has(token)) i++;
+    else if (token.startsWith("-") && !token.startsWith("--")) {
+      for (let j = 1; j < token.length; j++) {
+        const flag = token[j];
+        if (flag === "t") {
+          const rest = token.slice(j + 1);
+          if (accept(rest ? rest.startsWith("=") ? rest.slice(1) : rest : tokens[i + 1], Boolean(rest)) && !rest) i++;
+          break;
+        }
+        if (GH_PR_SHORT_VALUE_FLAGS.has(flag)) {
+          if (j === token.length - 1) i++;
+          break;
+        }
+        if (!GH_PR_SHORT_BOOL_FLAGS.has(flag)) break;
+      }
+    }
+  }
+  return title;
 }
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef: sourceRef2, shell }) {
   const creation = GH_PR_CREATE.exec(command);
@@ -3728,7 +3851,7 @@ function fileUrl(product) {
   const ref = product.sourceRef;
   return product.path && ref ? `/api/work-view/file/${ref.kind}/${ref.id}/${ref.index ?? 0}` : null;
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, unquotePowerShellWord, GH_PR_LONG_VALUE_FLAGS, GH_PR_SHORT_VALUE_FLAGS, GH_PR_SHORT_BOOL_FLAGS, BASH_REDIRECTION, POWERSHELL_REDIRECTION, HEREDOC_OP, BASH_BACKTICK, POWERSHELL_HERE_STRING, POWERSHELL_SINGLE_QUOTED, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3797,6 +3920,19 @@ var init_work_product = __esm({
     WRITES_TEXT = /^(?:echo|printf|print|cat|tee|Write-(?:Output|Host)|Set-Content|Add-Content|Out-File)(?:\.exe)?$/i;
     BRANCH_OPTIONS = String.raw`(?:\s+(?:--conflict\s+\w+|(?!--conflict\s)-[-\w=]+))*?`;
     POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+    unquotePowerShellWord = (word) => word.replace(
+      /"((?:[^"`]|`[\s\S]|"")*)"|'((?:[^']|'')*)'|`([\s\S])/g,
+      (_, double, single, escaped) => double?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (__, character) => character ?? '"') ?? single?.replaceAll("''", "'") ?? escaped
+    );
+    GH_PR_LONG_VALUE_FLAGS = /* @__PURE__ */ new Set(["--assignee", "--attach", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template"]);
+    GH_PR_SHORT_VALUE_FLAGS = new Set("aBbFHlmpRrT");
+    GH_PR_SHORT_BOOL_FLAGS = new Set("defw");
+    BASH_REDIRECTION = /&>>?|\d*(?:>[&|]|>>|>(?!\()|<<<|<<-?|<&|<(?!\())/y;
+    POWERSHELL_REDIRECTION = /(?:\*|\d*)(?:>&|>>?)|</y;
+    HEREDOC_OP = /<<(-?)[ \t]*((?:\\[\s\S]|'[^']*'|"[^"]*"|[^\s'"\\();&|<>])+)/y;
+    BASH_BACKTICK = /`(?:\\[\s\S]|[^`\\])*`?/y;
+    POWERSHELL_HERE_STRING = /@'\r?\n(?:[\s\S]*?\r?\n)?'@|@"\r?\n(?:[\s\S]*?\r?\n)?"@/y;
+    POWERSHELL_SINGLE_QUOTED = /'(?:[^']|'')*'?/y;
     GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
     GH_PR_CREATE = new RegExp(String.raw`${COMMAND_START}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
     productKey = (product) => product.kind === "commit" && product.sha ? `commit:${product.sha}` : product.kind === "branch" && product.branch ? `branch:${product.repo ?? ""}:${product.branch}` : product.productId ?? product.url ?? product.path;
@@ -3992,6 +4128,29 @@ function isHumanActionRequest(value) {
   if (/[^\x00-\x7F]/.test(plain2)) return new RegExp("\\p{L}.*\\p{L}", "u").test(plain2);
   return !ENGLISH_WORDS.test(plain2) && (plain2.match(/\b[a-z]{3,}\b/gi) ?? []).length >= 2;
 }
+function firstClauseFromLine(line) {
+  if (!line.includes("`")) return line.split(CLAUSE_BREAK)[0];
+  const runs = [...line.matchAll(/`+/g)], spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const len = runs[i][0].length;
+    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
+    if (close < 0) continue;
+    spans.push([runs[i].index, runs[close].index + len, len]);
+    i = close;
+  }
+  let end = line.length;
+  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) {
+    end = m.index;
+    break;
+  }
+  let out = "", at = 0;
+  for (const [start, stop, len] of spans) {
+    if (start >= end) break;
+    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, "");
+    at = stop;
+  }
+  return (out + line.slice(at, end)).replace(/\s+/g, " ").trim();
+}
 function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
@@ -4001,8 +4160,8 @@ function humanRequestTitle(original) {
   const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
-  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
+  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const clause = firstClauseFromLine(line);
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}…`;
@@ -4284,7 +4443,7 @@ function buildHumanRequests(view, records = {}, { titleCache = {}, ledger = null
   }
   return { humanRequests: [...requests.values()].sort((a, b) => b.updatedAtEpoch - a.updatedAtEpoch), unlinkedWork };
 }
-var REQUEST_MEDIA_PREVIEW_LIMIT, ENGLISH_ACTION, IMPERATIVE_OPENING, NOT_A_VERB, ENGLISH_WORDS, isConversationKey, FOCUS_ASK_CHARS;
+var REQUEST_MEDIA_PREVIEW_LIMIT, ENGLISH_ACTION, IMPERATIVE_OPENING, NOT_A_VERB, ENGLISH_WORDS, CLAUSE_BREAK, isConversationKey, FOCUS_ASK_CHARS;
 var init_request_projection = __esm({
   "src/services/work-view/request-projection.mjs"() {
     "use strict";
@@ -4298,6 +4457,7 @@ var init_request_projection = __esm({
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
     NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
     ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
+    CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
     isConversationKey = (value) => {
       try {
         const parsed = JSON.parse(value);

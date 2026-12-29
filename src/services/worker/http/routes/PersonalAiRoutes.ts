@@ -8,7 +8,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import { readFileSync } from 'fs';
 import { z } from 'zod';
 import { extname } from 'path';
-import { folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH } from '../../../personal-ai/folder.js';
+import { filmPath, folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH } from '../../../personal-ai/folder.js';
 import { isPainting } from '../../../personal-ai/painting.js';
 import { createPersonalAiService, PERSONAL_AI_MENU, type PersonalAiService } from '../../../personal-ai/service.js';
 import { createTopOfMindLink } from '../../../personal-ai/top-of-mind-link.js';
@@ -25,12 +25,18 @@ import { lazyUiHtml, sendUiMissingPage } from './ViewerRoutes.js';
 import { workViewLoopbackOnly } from './WorkViewRoutes.js';
 
 /** The page loads its own files and nothing else. blob: is the photo the owner just picked. */
-const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; frame-src https://www.youtube-nocookie.com; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 const fileBody = z.object({ text: z.string().max(2_000_000), rev: z.string().max(64).optional() });
 const pageBody = z.object({ seen: z.unknown(), notes: z.unknown(), photos: z.unknown(), hidden: z.unknown() }).partial();
 const usedBody = z.object({ entry: z.string().min(1).max(200), kind: z.string().max(40) });
 const lookBody = z.object({ look: z.string().max(200) });
+const readyBody = z.object({
+  story: z.string().min(1).max(200),
+  page: z.array(z.object({ title: z.string().max(200), name: z.string().max(200), id: z.string().max(200) })).max(500),
+}).partial();
+const likeBody = z.object({ id: z.string().min(1).max(200).refine(id => !['__proto__', 'constructor', 'prototype'].includes(id)), on: z.boolean() });
+const takeDownBody = z.object({ story: z.string().min(1).max(200) });
 const syncBody = z.object({ off: z.boolean().optional() });
 
 const STATUS = { 'not-started': 404, broken: 422, 'bad-name': 400, 'not-a-picture': 400, 'too-big': 413 } as const;
@@ -106,10 +112,15 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     app.patch('/api/me/page', validateBody(pageBody), this.handlePatchPage);
     app.post('/api/me/photo', express.raw({ type: 'image/*', limit: PHOTO_MAX_BYTES }), this.handlePhoto);
     app.get(`${PICTURES_PATH}:file`, this.handlePicture);
+    app.get('/api/me/films/:id', this.handleFilm);
     app.post('/api/me/used', validateBody(usedBody), this.handleUsed);
     app.post('/api/me/look', validateBody(lookBody), this.handleLook);
     app.post('/api/me/paint', this.handlePaint);
     app.post('/api/me/sync', validateBody(syncBody), this.handleSync);
+    app.get('/api/me/sharing', this.handleSharing);
+    app.post('/api/me/sharing/ready', validateBody(readyBody), this.handleSharingReady);
+    app.post('/api/me/sharing/like', validateBody(likeBody), this.handleSharingLike);
+    app.post('/api/me/sharing/take-down', validateBody(takeDownBody), this.handleSharingTakeDown);
   }
 
   /** Open pages, and a painting run: Claude-Mem shouldn't stop for being idle meanwhile. */
@@ -208,6 +219,17 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.send(readFileSync(path));
   });
 
+  private handleFilm = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    const path = filmPath(this.service.dir(), this.toStringParam(req.params.id));
+    if (!path) { this.notFound(res, 'No such film'); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-cache');
+    // In stretches, as a video player asks for it. Somebody who stops watching isn't an error.
+    await new Promise<void>((done, failed) => {
+      res.sendFile(path, { dotfiles: 'allow', cacheControl: false }, error => { if (error && !res.headersSent) failed(error); else done(); });
+    });
+  });
+
   private handleUsed = this.guarded((req: Request, res: Response): void => {
     const { entry, kind } = req.body as z.infer<typeof usedBody>;
     this.service.used(entry, kind);
@@ -232,6 +254,26 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     const synced = this.service.sync();
     if (synced) res.json(synced);
     else this.refuse(res, 'not-started');
+  });
+
+  private handleSharing = this.guarded(async (_req: Request, res: Response): Promise<void> => {
+    const now = await this.service.sharing.look();
+    if (now) res.json(now);
+    else this.refuse(res, 'broken');
+  });
+
+  /** An empty answer: that story is locked, so it stays here. */
+  private handleSharingReady = this.guarded((req: Request, res: Response): void => {
+    res.json(this.service.sharing.ready(req.body as z.infer<typeof readyBody>) ?? {});
+  });
+
+  private handleSharingLike = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    const { id, on } = req.body as z.infer<typeof likeBody>;
+    res.json({ ok: await this.service.sharing.like(id, on) });
+  });
+
+  private handleSharingTakeDown = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    res.json({ ok: await this.service.sharing.takeDown((req.body as z.infer<typeof takeDownBody>).story) });
   });
 
   private refuse(res: Response, why: keyof typeof STATUS): void {

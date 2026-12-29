@@ -566,6 +566,29 @@ it('prioritizes copied ids within the project and pages text mentions without du
   expect(result.meaningSearch).toBeUndefined();
 });
 
+it('applies the files filter to exact-id session summary lookups', async () => {
+  const id = store.db.query<{ id: number }, []>("SELECT id FROM session_summaries WHERE project = 'alpha'").get()!.id;
+  store.db.run('UPDATE session_summaries SET files_read = ?, files_edited = ? WHERE id = ?', [
+    JSON.stringify(['src/auth.ts']), JSON.stringify(['src/checkout.ts']), id,
+  ]);
+  const base = `${url}?query=%23${id}&viewer=true&format=json&project=alpha`;
+
+  const unmatchedDefault = await (await fetch(`${base}&files=src/billing.ts`)).json();
+  expect(unmatchedDefault.observations).toEqual([]);
+  expect(unmatchedDefault.sessions).toEqual([]);
+  expect(unmatchedDefault.prompts).toEqual([]);
+
+  const unmatchedSessions = await (await fetch(`${base}&type=sessions&files=src/billing.ts`)).json();
+  expect(unmatchedSessions.sessions).toEqual([]);
+
+  const matchedRead = await (await fetch(`${base}&files=src/auth.ts`)).json();
+  expect(matchedRead.sessions).toMatchObject([{ id, project: 'alpha', matchedBy: 'keyword' }]);
+  expect(matchedRead.observations).toEqual([]);
+
+  const matchedEdited = await (await fetch(`${base}&type=sessions&files=src/checkout.ts`)).json();
+  expect(matchedEdited.sessions).toMatchObject([{ id, project: 'alpha', matchedBy: 'keyword' }]);
+});
+
 it('looks for literal references to a missing id without searching by meaning', async () => {
   const digits = '9007199254740992';
   store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Custom oldest'", [`Build ${digits} passed`]);
@@ -895,4 +918,18 @@ it('reports meaning search unavailable when the worker serves the keyword fallba
   expect(continued.meaningSearch).toBe(result.meaningSearch);
   expect(semanticCalls).toBe(1);
   expect((await search.search(args)).meaningSearch).toBeUndefined();
+});
+
+it('matches Windows observation file paths queried with forward slashes over viewer HTTP search', async () => {
+  store.db.query("UPDATE observations SET files_read = ?, files_modified = ?, narrative = ? WHERE title = 'Known'")
+    .run(JSON.stringify([String.raw`C:\repo\src\api\report.ts`]), JSON.stringify([String.raw`C:\repo\docs\guide.md`]), 'left\\right');
+  for (const indexed of [false, true]) {
+    if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    for (const query of ['src/api/report.ts', 'docs/guide.md', 'C:/repo report.ts']) {
+      const hit = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent(query)}`)).json();
+      expect(hit.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+    }
+    const proseMiss = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent('ft/ri')}`)).json();
+    expect(proseMiss.observations).toEqual([]);
+  }
 });

@@ -9,6 +9,7 @@ import {
   appendTopOfMindEvents, markTopOfMind, observationDocIdForLocalId, rankTopOfMind, readTopOfMind, readTopOfMindForRanking,
   recordTopOfMindOpens, topOfMindItemId, topOfMindScore, writeTopOfMindObservation,
   appendTopOfMindMiss, formatTopOfMindListing, rankTopOfMindHowNodes, topOfMindHowItemId, topOfMindKeyedItemId,
+  TOP_OF_MIND_ITEM_OBSERVATION_EVENTS, readTopOfMindItems, readTopOfMindObservationRows, readTopOfMindRecord,
   type TopOfMindEvent, type TopOfMindItem,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { readWorkStateRows, reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
@@ -38,11 +39,15 @@ describe('top of mind score (contract test vectors, now = 1,800,000,000,000)', (
   it('marked 4 days ago plus one open 1 day ago scores 1.5', () => {
     expect(topOfMindScore(item({ firstMarkedAtEpoch: NOW - 4 * DAY }), [event('open', NOW - DAY)], NOW)).toBeCloseTo(1.5, 12);
   });
-  it('marked 1 day ago plus one correction 1 day ago scores 0 and drops out', () => {
+  it('marked 1 day ago plus one correction 1 day ago scores 0 and stays in, last', () => {
     const marked = item();
+    const other = item({ itemId: 'tom_b', firstMarkedAtEpoch: NOW - 9 * DAY });
     const events = [event('correction', NOW - DAY)];
     expect(topOfMindScore(marked, events, NOW)).toBe(0);
-    expect(rankTopOfMind([marked], events, NOW)).toEqual([]);
+    // A correction lowers the order; only the off switch takes an item out.
+    const ranked = rankTopOfMind([marked, other], events, NOW);
+    expect(ranked.map(entry => entry.itemId)).toEqual(['tom_b', 'tom_a']);
+    expect(ranked[1].score).toBe(0);
   });
   it('marked 30 minutes ago floors its age at 1/24 day: √24', () => {
     expect(topOfMindScore(item({ firstMarkedAtEpoch: NOW - 30 * 60_000 }), [], NOW)).toBeCloseTo(Math.sqrt(24), 12);
@@ -57,7 +62,7 @@ describe('top of mind score (contract test vectors, now = 1,800,000,000,000)', (
 });
 
 describe('rankTopOfMind', () => {
-  it('keeps items that are on and above zero, highest first, ties by newest positive event then item id, at most 20', () => {
+  it('keeps every item that is on, highest first, ties by newest positive event then item id, never cut to a count', () => {
     const items = [
       item({ itemId: 'tom_old', firstMarkedAtEpoch: NOW - 4 * DAY }),
       item({ itemId: 'tom_new', firstMarkedAtEpoch: NOW - DAY }),
@@ -66,8 +71,8 @@ describe('rankTopOfMind', () => {
       item({ itemId: 'tom_c', firstMarkedAtEpoch: NOW - 9 * DAY }),
     ];
     expect(rankTopOfMind(items, [], NOW).map(ranked => ranked.itemId)).toEqual(['tom_new', 'tom_old', 'tom_b', 'tom_c']);
-    const many = Array.from({ length: 25 }, (_, n) => item({ itemId: `tom_${String(n).padStart(2, '0')}` }));
-    expect(rankTopOfMind(many, [], NOW)).toHaveLength(20);
+    const many = Array.from({ length: 30 }, (_, n) => item({ itemId: `tom_${String(n).padStart(2, '0')}` }));
+    expect(rankTopOfMind(many, [], NOW)).toHaveLength(30);
   });
 });
 
@@ -336,15 +341,21 @@ describe('the how-to graph (kind how)', () => {
     expect(rankTopOfMindHowNodes(items, events, NOW)[0].score).toBeCloseTo(0.5, 12);
   });
 
-  it('keeps every node in and still cuts rules and tools at 20: 25 rules + 5 nodes rank as 20 + 5', () => {
+  it('keeps every node and every rule in: 25 rules + 5 nodes rank as 25 + 5, a corrected rule last', () => {
     for (let n = 0; n < 25; n++) {
       markTopOfMind(store, { kind: 'rule', key: `rule/r${n}`, text: `Rule ${n}` }, NOW - (n + 1) * DAY);
     }
     for (let n = 0; n < 5; n++) how(`job-${n}`, null, `Job ${n}`, NOW - 300 * DAY);
     markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
     markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
+    markTopOfMind(store, { kind: 'rule', key: 'rule/r0', text: 'Rule 0', event: 'correction' }, NOW - DAY / 2);
+    markTopOfMind(store, { kind: 'rule', key: 'rule/r0', text: 'Rule 0', event: 'correction' }, NOW - DAY / 2);
     const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
-    expect(rankTopOfMind(items, events, NOW)).toHaveLength(20);
+    const rules = rankTopOfMind(items, events, NOW);
+    expect(rules).toHaveLength(25);
+    // Corrected below zero: last in the order, still asked about.
+    expect(rules.at(-1)).toMatchObject({ key: 'rule/r0' });
+    expect(rules.at(-1)!.score).toBeLessThan(0);
     const nodes = rankTopOfMindHowNodes(items, events, NOW);
     expect(nodes).toHaveLength(5);
     // A node scored below zero is still in: only status off takes one out.
@@ -412,5 +423,76 @@ describe('the how-to graph (kind how)', () => {
     expect(misses).toEqual([expect.objectContaining({ job: 'set up a podcast feed', contentSessionId: 's-1', promptNumber: 4, sourceProject: 'proj', platformSource: 'claude', atEpoch: NOW })]);
     const row = store.db.prepare('SELECT prompt_number, type FROM observations WHERE id = ?').get(id!) as { prompt_number: number; type: string };
     expect(row).toEqual({ prompt_number: 4, type: 'top_of_mind' });
+  });
+});
+
+describe('layer 3 records (a learned how node and a run record)', () => {
+  let store: SessionStore;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => store.close());
+
+  const learn = (at = NOW) => markTopOfMind(store, {
+    kind: 'how', node: 'learned-key-rotate-signing-abc123', parent: null, text: 'rotate the signing key', title: 'rotate the signing key',
+    narrative: '1. Run the rotate script.', setBy: 'layer3', event: 'mark',
+    layer3: { miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], tool_use_id: 'top-of-mind-layer3:k1:miss-1' },
+  }, at);
+  const runRecord = (at = NOW) => writeTopOfMindObservation(store, {
+    v: 1, event: 'layer3', event_id: `run-${at}`, at_epoch: at,
+    layer3: { job: 'rotate the signing key', key: 'k1', outcome: 'nothing_found', tool_use_id: 'top-of-mind-layer3:k1:miss-1', miss_event_ids: ['miss-1'] },
+  }, { title: 'Top of mind: layer 3 rotate the signing key', narrative: 'Layer 3 found nothing' });
+
+  it('folds a learned node like any how node, set by layer 3, and keeps where it came from in its record', () => {
+    const learned = learn();
+    if (!learned.ok || learned.observationId === null) throw new Error('mark failed');
+    const [item] = readTopOfMindItems(store.db, 'device-a');
+    expect(item).toMatchObject({ kind: 'how', node: 'learned-key-rotate-signing-abc123', setBy: 'layer3', status: 'on', narrative: '1. Run the rotate script.' });
+    const row = store.db.prepare('SELECT metadata FROM observations WHERE id = ?').get(learned.observationId) as { metadata: string };
+    expect(readTopOfMindRecord(row.metadata)?.layer3).toEqual({
+      miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], tool_use_id: 'top-of-mind-layer3:k1:miss-1',
+    });
+  });
+
+  it('keeps a run record on the timeline: no item, no miss, no score', () => {
+    expect(runRecord()).toBeNumber();
+    const { items, events, misses } = readTopOfMind(store.db, 'device-a');
+    expect({ items, events, misses }).toEqual({ items: [], events: [], misses: [] });
+  });
+
+  it('lets the owner mark a learned node again: set by them now, steps kept, layer 3 record not carried', () => {
+    learn(NOW - DAY);
+    const owner = markTopOfMind(store, { kind: 'how', node: 'learned-key-rotate-signing-abc123', text: 'rotate the signing key', setBy: 'owner' }, NOW);
+    expect(owner.ok && owner.event).toBe('repeat');
+    const [item] = readTopOfMindItems(store.db, 'device-a');
+    expect(item).toMatchObject({ setBy: 'owner', narrative: '1. Run the rotate script.' });
+    if (!owner.ok || owner.observationId === null) throw new Error('mark failed');
+    const row = store.db.prepare('SELECT metadata FROM observations WHERE id = ?').get(owner.observationId) as { metadata: string };
+    expect(readTopOfMindRecord(row.metadata)?.layer3).toBeUndefined();
+  });
+
+  it('ignores a record whose event or writer this version does not know, as an older version ignores layer 3', () => {
+    writeTopOfMindObservation(store, { v: 1, event: 'layer4' as never, event_id: 'e-future', at_epoch: NOW }, { title: 'future', narrative: 'future' });
+    writeTopOfMindObservation(store, {
+      v: 1, event: 'mark', event_id: 'e-future-writer', at_epoch: NOW, item_id: 'tom_future', kind: 'how', status: 'on',
+      set_by: 'someone-new' as never, text: 'a job', node: 'a-job',
+    }, { title: 'future', narrative: 'a job' });
+    expect(readTopOfMind(store.db, 'device-a')).toEqual({ items: [], events: [], misses: [] });
+  });
+
+  it('leaves misses and run records out of the read the per-prompt ranking makes', () => {
+    learn();
+    runRecord();
+    appendTopOfMindMiss(store, { job: 'rotate the signing key', contentSessionId: 's-1', promptNumber: 2 }, NOW);
+    const all = readTopOfMindObservationRows(store.db);
+    const forItems = readTopOfMindObservationRows(store.db, 0, TOP_OF_MIND_ITEM_OBSERVATION_EVENTS);
+    expect(all).toHaveLength(3);
+    expect(forItems.map(row => readTopOfMindRecord(row.metadata)?.event)).toEqual(['mark']);
+    // A row whose metadata is not JSON is skipped, not an error.
+    store.db.prepare("UPDATE observations SET metadata = 'not json' WHERE id = ?").run(all[2].id);
+    expect(readTopOfMindObservationRows(store.db, 0, TOP_OF_MIND_ITEM_OBSERVATION_EVENTS)).toHaveLength(1);
+    expect(readTopOfMindForRanking(store.db, 'device-a').items.map(item => item.node)).toEqual(['learned-key-rotate-signing-abc123']);
   });
 });
