@@ -765,6 +765,10 @@ export class SearchRoutes extends BaseRouteHandler {
       return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
     }
 
+    // Like search, accept only a checkout head. The worker decides which commits to hide.
+    const head = parseBranchHead(query.headRepo, query.headBranch, query.headSha, query.headRefs);
+    SearchRoutes.dropBranchHead(query);
+    if (head) query.branchScope = await this.searchManager.branchScopeFor(head);
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
 
@@ -809,7 +813,7 @@ export class SearchRoutes extends BaseRouteHandler {
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
     lines.push('');
 
-    const { formatDate } = createTimelineDateFormatters();
+    const { formatDate, formatTime: clock } = createTimelineDateFormatters();
     let previousDay: string | undefined;
     for (const result of combined) {
       const day = formatDate(result.created_at);
@@ -819,9 +823,9 @@ export class SearchRoutes extends BaseRouteHandler {
         previousDay = day;
       }
       if (result.type === 'observation') {
-        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
+        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0, clock));
       } else {
-        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
+        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0, clock));
       }
     }
     lines.push('');

@@ -835,6 +835,21 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
   }
 
+  // OpenClaw names the session for the agent, but reports the tool's working
+  // folder as cwd. Keep the receipt and its observation in the same project,
+  // even if another prompt changes the active project while the tool is queued.
+  let captureProject = project;
+  if (platformSource === 'openclaw') {
+    const activeProject = sessionManager.getSession?.(sessionDbId)?.project;
+    captureProject = activeProject && activeProject !== 'unknown'
+      ? activeProject
+      : store.getSessionById(sessionDbId)?.project || project;
+    if (captureProject !== project) {
+      const hold = await teamAppGate(payload.mcpToolName ?? payload.toolName, platformSource, captureProject, settings);
+      if (hold) return { ok: true, status: 'skipped', reason: `team_app_${hold}` };
+    }
+  }
+
   if (!trackedTool && privacy.prompt.trim() && isPublicWorkStateTurn(store.db, telemetryAttribution)) {
     recordWorkStateTool(store.db, telemetryAttribution, payload.toolUseId, payload.toolName, payload.toolResponse);
   }
@@ -894,7 +909,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
         toolUseId: payload.toolUseId,
         contentSessionId: payload.contentSessionId,
         sessionDbId,
-        project,
+        project: captureProject,
         platformSource,
         toolName: payload.toolName,
         toolInput: cleanedToolInput,
@@ -1001,7 +1016,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     });
   }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
-    ...(platformSource === 'codex' && projectContext?.primary ? { captureProject: project } : {}),
+    ...(platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? { captureProject } : {}),
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
@@ -1198,13 +1213,20 @@ export async function ingestSummarize(
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
 
+  // Match the queued summary. A delayed Codex Stop can name an older checkout,
+  // and the active session can move again while the generator starts.
+  const observe = shouldObserveConversation(settings);
+  const captureProject = observe && platformSource === 'codex'
+    ? (requestCwd ? getProjectContext(payload.cwd).primary : sessionManager.getSession?.(sessionDbId)?.project)
+    : undefined;
+
   await ensureGeneratorRunning?.(sessionDbId, 'summarize');
 
   eventBroadcaster.broadcastSummarizeQueued();
 
   // TITANS: one live conversation-observation request for this turn, never
   // awaited, never queued. Its own gates skip it when off, busy or unhealthy.
-  if (shouldObserveConversation(settings)) {
+  if (observe) {
     void observeConversationTurn(
       {
         store,
@@ -1213,7 +1235,7 @@ export async function ingestSummarize(
         // The session's own mode (project or GStack), so its concepts match what startup reads back.
         mode: () => resolveSessionMode(sessionManager.getSession?.(sessionDbId)),
       },
-      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead },
+      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead, captureProject },
     ).catch(error => {
       logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },
         error instanceof Error ? error : new Error(String(error)));

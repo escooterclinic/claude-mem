@@ -852,6 +852,20 @@ var init_hook_constants = __esm({
   }
 });
 
+// src/shared/live-observer-handoff.ts
+function defaultLiveObserverHandoffTimeoutMs(platform = process.platform) {
+  return platform === "win32" ? WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS : POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
+}
+var POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
+var init_live_observer_handoff = __esm({
+  "src/shared/live-observer-handoff.ts"() {
+    "use strict";
+    POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = 250;
+    WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = 1e3;
+    LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = defaultLiveObserverHandoffTimeoutMs();
+  }
+});
+
 // src/shared/api-agent-limits.ts
 var DEFAULT_API_AGENT_LIMITS;
 var init_api_agent_limits = __esm({
@@ -1049,6 +1063,7 @@ var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
     init_hook_constants();
+    init_live_observer_handoff();
     init_api_agent_limits();
     init_atomic_json();
     init_openrouter_base_url();
@@ -1098,7 +1113,10 @@ var init_SettingsDefaultsManager = __esm({
       // 'false' saved by the "Redact sensitive text" switch or by hand stays. A
       // read-only load or a failed rewrite keeps the saved 'false', so the file
       // always says what the worker does.
-      { key: "CLAUDE_MEM_REDACT_ENABLED", legacy: "false", markerTag: "redaction-default-on-v1", unit: "", applyOnlyWhenSaved: true }
+      { key: "CLAUDE_MEM_REDACT_ENABLED", legacy: "false", markerTag: "redaction-default-on-v1", unit: "", applyOnlyWhenSaved: true },
+      // Seeded '250' until Windows hook start-up needed the longer default. POSIX
+      // keeps 250, so the loop skips this entry where the default did not change.
+      { key: "CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS", legacy: "250", markerTag: "hook-handoff-timeout-windows-v1", unit: "ms", applyOnlyWhenSaved: false }
     ];
     settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
     SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
@@ -1140,7 +1158,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_API_TIMEOUT_MS: String(getTimeout(HOOK_TIMEOUTS.API_REQUEST)),
         CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: String(defaultSessionInitRequestTimeoutMs()),
         // 10s; 7s on Windows, whose hook start-up the budget never sees
-        CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: "250",
+        CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: String(defaultLiveObserverHandoffTimeoutMs()),
         // Worker idle exit (opt-in; minimum 60): after this many seconds with no
         // session activity, no queued work, no open or recent requests and no AI
         // interaction, the worker shuts itself down through the graceful stop
@@ -1936,6 +1954,7 @@ var init_SettingsDefaultsManager = __esm({
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
             if (existsSync5(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
+            if (this.DEFAULTS[raised.key] === raised.legacy) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
               if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
@@ -4237,40 +4256,43 @@ function isHumanActionRequest(value) {
   if (/[^\x00-\x7F]/.test(plain2)) return new RegExp("\\p{L}.*\\p{L}", "u").test(plain2);
   return !ENGLISH_WORDS.test(plain2) && (plain2.match(/\b[a-z]{3,}\b/gi) ?? []).length >= 2;
 }
+function firstPlainClause(line) {
+  if (line.includes("](")) line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  if (line.includes("**")) line = line.replace(/\*\*([^*]+)\*\*/g, "$1");
+  const text6 = line.replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const end = text6.search(CLAUSE_BREAK);
+  return end < 0 ? text6 : text6.slice(0, end);
+}
 function firstClauseFromLine(line) {
-  if (!line.includes("`")) return line.split(CLAUSE_BREAK)[0];
-  const runs = [...line.matchAll(/`+/g)], spans = [];
+  if (!line.includes("`")) return firstPlainClause(line);
+  const runs = [...line.matchAll(/`+/g)], literals = [];
+  const keep = (text6) => `\0${literals.push(text6) - 1}\0`;
+  const prose = (text6) => text6.includes("\0") ? text6.replace(/\0/g, keep) : text6;
+  const hasLinks = line.includes("](");
+  let masked = "", at = 0;
   for (let i = 0; i < runs.length; i++) {
-    const len = runs[i][0].length;
-    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
-    if (close < 0) continue;
-    spans.push([runs[i].index, runs[close].index + len, len]);
+    const start = runs[i].index, len = runs[i][0].length;
+    const target = hasLinks ? line.lastIndexOf("](", start) : -1;
+    if (target >= at && line.indexOf(")", target) > start && line.lastIndexOf("[", target) >= 0) continue;
+    let close = i + 1;
+    while (close < runs.length && runs[close][0].length !== len) close++;
+    if (close === runs.length) continue;
+    masked += prose(line.slice(at, start)) + keep(line.slice(start + len, runs[close].index).trim());
+    at = runs[close].index + len;
     i = close;
   }
-  let end = line.length;
-  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) {
-    end = m.index;
-    break;
-  }
-  let out = "", at = 0;
-  for (const [start, stop, len] of spans) {
-    if (start >= end) break;
-    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, "");
-    at = stop;
-  }
-  return (out + line.slice(at, end)).replace(/\s+/g, " ").trim();
+  return firstPlainClause(masked + prose(line.slice(at))).replace(/\0(\d+)\0/g, (_, index) => literals[index]).replace(/\s+/g, " ").trim();
 }
 function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
   const goal = text6.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const wordLines = (value) => value.split(/\n+/).map((line2) => line2.trim()).filter((line2) => line2 && !/^`{3,}[^`]*$/.test(line2));
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
   const outsideCode = wordLines(text6.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ""));
   const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
-  const clause = firstClauseFromLine(line);
+  const clause = firstClauseFromLine(`${first}${nextQuotedLine}`);
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}…`;
@@ -6083,8 +6105,15 @@ var init_request_judge = __esm({
 });
 
 // src/services/work-view/cloud-renderer-core.mjs
-init_CanonicalContent();
 import { createHash as createHash12 } from "node:crypto";
+
+// src/ui/epoch-ms.ts
+function epochMs(value) {
+  return value < 1e12 ? value * 1e3 : value;
+}
+
+// src/services/work-view/cloud-renderer-core.mjs
+init_CanonicalContent();
 
 // src/services/work-view/agent-view.mjs
 init_request_projection();
@@ -6748,7 +6777,10 @@ function readEvidence(database, kind, id) {
   };
   if (!queries[kind]) return null;
   const row = safeRead(database, queries[kind], [id])[0];
-  return row ? { kind, ...row } : null;
+  if (!row) return null;
+  if (typeof row.created_at_epoch === "number") row.created_at_epoch = epochMs(row.created_at_epoch);
+  if (typeof row.started_at_epoch === "number") row.started_at_epoch = epochMs(row.started_at_epoch);
+  return { kind, ...row };
 }
 
 // src/services/work-view/overview.ts
@@ -29149,7 +29181,8 @@ function cloudInput(documents, sessionIdentities, shared) {
   for (const document of documents) {
     if (!Object.hasOwn(contentGroups, document.kind)) continue;
     const promptNumber = document.payload.prompt_number == null ? null : Number(document.payload.prompt_number);
-    if (!Number.isFinite(new Date(document.created_at_epoch).getTime()) || promptNumber !== null && (!Number.isSafeInteger(promptNumber) || promptNumber < 0)) {
+    const createdEpoch = epochMs(document.created_at_epoch);
+    if (!Number.isFinite(new Date(createdEpoch).getTime()) || promptNumber !== null && (!Number.isSafeInteger(promptNumber) || promptNumber < 0)) {
       unsupported++;
       continue;
     }
@@ -29169,7 +29202,7 @@ function cloudInput(documents, sessionIdentities, shared) {
       platform_source: platform,
       memory_session_id: document.memory_session_id,
       content_session_id: document.content_session_id || null,
-      created_at_epoch: document.created_at_epoch
+      created_at_epoch: createdEpoch
     };
     if (promptNumber !== null) row.prompt_number = promptNumber;
     if (kind === "observation" && row.metadata) row.media = observationMediaFromMetadata(JSON.stringify(row.metadata));
