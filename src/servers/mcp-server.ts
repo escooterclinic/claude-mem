@@ -91,6 +91,7 @@ import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
+import { ACCESS_REQUEST_ANSWERS } from '../shared/access-requests.js';
 import { TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_STATUSES } from '../services/work-view/top-of-mind-lists.mjs';
 import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
@@ -1093,13 +1094,13 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'top_of_mind_mark',
-    description: "Mark one of the user's standing rules, the tool for a job, or a step of their how-to graph, so it is checked on every prompt (see the top-of-mind skill for when). kind: rule, tool or how. For a rule or tool, observation is the observation it marks (its observation:<43> id, or a local observation id from search) and text is one line, the rule in the user's words or what the tool is for. For a how node (a job the user keeps asking for), node is its key (lower-case words joined by -, levels by /, e.g. publish-a-blog-post/newsletter), parent the key of the node above it, text the step in one line, narrative the full steps, links the node keys a step points to. skill: where the steps are (a skill name, an observation:<43> id or an https link). Marking an item again records a repeat; pass event \"correction\" when the user corrected a reach for it, and status \"off\" to take it out of top of mind (it stays searchable). One strong reaction is not a repeat. Params: kind (required), observation, text, node, parent, links, sources, title, narrative, skill, status, event.",
+    description: "Mark one of the user's standing rules, the tool for a job, or a step of their how-to graph, so it is checked on every prompt (see the top-of-mind skill for when). kind: rule, tool or how. For a rule or tool, observation is the observation it marks (its observation:<43> id, or a local observation id from search) and text is one line, the rule in the user's words or what the tool is for. For a how node (a job the user keeps asking for), node is its key (lower-case words joined by -, levels by /, e.g. publish-a-blog-post/newsletter), parent the key of the node above it, text the step in one line, narrative the full steps, links the node keys a step points to. skill: where the steps are (a skill name, an observation:<43> id or an https link). Marking an item again records a repeat; pass event \"correction\" when the user corrected a reach for it, status \"off\" to take it out of top of mind (it stays searchable), and pinned true when the user says to always keep it up. One strong reaction is not a repeat. Params: kind (required), observation, text, node, parent, links, sources, title, narrative, skill, status, event, pinned.",
     inputSchema: {
       type: 'object',
       properties: {
         observation: { type: ['string', 'number'], description: 'For a rule or tool: the observation, as observation:<43 characters> id or a local observation id' },
         kind: { type: 'string', enum: [...TOP_OF_MIND_KINDS], description: 'rule: a standing rule. tool: the tool or steps for a job. how: a node of the how-to graph' },
-        text: { type: 'string', description: "One line: the rule in the user's words, what the tool is for, or the step" },
+        text: { type: 'string', description: "One line: the rule in the user's words, what the tool is for, or the step. Leave it out to keep the words of an item already marked" },
         node: { type: 'string', description: 'For a how node: its key, e.g. publish-a-blog-post/newsletter' },
         parent: { type: 'string', description: 'For a how node: the key of the node above it; omit for a top node' },
         links: { type: 'array', items: { type: 'string' }, description: 'For a how node: node keys a step points to' },
@@ -1109,6 +1110,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         skill: { type: 'string', description: 'Where the steps are: a skill name, an observation:<43> id, or an https link' },
         status: { type: 'string', enum: [...TOP_OF_MIND_STATUSES], description: 'on (default) keeps it in top of mind; off takes it out' },
         event: { type: 'string', enum: [...TOP_OF_MIND_MARK_EVENTS], description: 'For an item already marked: repeat (default) when the user said it again, correction when they corrected a reach for it' },
+        pinned: { type: 'boolean', description: 'true when the user said to always keep this up: it goes before the rest whatever its score. false when they said it no longer has to. Not a repeat' },
       },
       required: ['kind'],
       additionalProperties: false,
@@ -1117,7 +1119,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     handler: async (args: any) => callWorker('/api/top-of-mind/mark', {
       body: {
         kind: args?.kind,
-        ...Object.fromEntries(['observation', 'text', 'node', 'parent', 'links', 'sources', 'title', 'narrative', 'skill', 'status', 'event']
+        ...Object.fromEntries(['observation', 'text', 'node', 'parent', 'links', 'sources', 'title', 'narrative', 'skill', 'status', 'event', 'pinned']
           .filter(key => args?.[key] !== undefined).map(key => [key, args[key]])),
         format: 'text',
       },
@@ -1185,6 +1187,28 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       },
       text: true,
     }),
+  },
+  {
+    name: 'team_requests',
+    description: 'List the TeamBrain access requests waiting on the person you work for: who asked, for whom and for what, as seen in a chat they or a teammate has observed. No params.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async () => callWorker('/api/teambrain/requests', { query: {}, text: true }),
+  },
+  {
+    name: 'team_request_answer',
+    description: 'Close a TeamBrain access request once the person you work for has answered it. Records their answer only: it gives nobody access. Params: id (from team_requests), outcome (given or declined).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The request id shown with it' },
+        outcome: { type: 'string', enum: [...ACCESS_REQUEST_ANSWERS], description: 'given: they gave the access themselves or told you to; declined: they said no' },
+      },
+      required: ['id', 'outcome'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    handler: async (args: any) => callWorker('/api/teambrain/requests/answer', { body: { id: args?.id, outcome: args?.outcome }, text: true }),
   },
   {
     name: 'session_start_context',

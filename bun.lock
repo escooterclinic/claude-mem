@@ -889,7 +889,7 @@
 
     "tree-sitter-scss": ["tree-sitter-scss@1.0.0", "", { "dependencies": { "node-addon-api": "^8.0.0", "node-gyp-build": "^4.8.0", "tree-sitter-css": "^0.20.0" }, "peerDependencies": { "tree-sitter": "^0.21.0" }, "optionalPeers": ["tree-sitter"] }, "sha512-CYHEkSG4RTGHfwwQSXwsnagRUNr2Gh2jzrvNUXz95OfSzOdUAtPx4aM1zOGSprAzOPnwlBQfbYs0vVsklf3WWA=="],
 
-    "tree-sitter-swift": ["tree-sitter-swift@0.7.6", "", { "dependencies": { "node-addon-api": "^8.0.0", "node-gyp-build": "^4.8.0" }, "peerDependencies": { "tree-sitter": "^0.22.1 || ^0.25.0" }, "optionalPeers": ["tree-sitter"] }, "sha512-WT0pOyLJkopMfrh0I7cea+of/GVLXN3apKWMPlyYEHt3M+6uaEcSu3X8RuU6DXDvr/tC+z+A30yP9tCIpmxr6w=="],
+    "tree-sitter-swift": ["tree-sitter-swift@0.7.8", "", { "dependencies": { "node-addon-api": "^8.0.0", "node-gyp-build": "^4.8.0" }, "peerDependencies": { "tree-sitter": "^0.22.1 || ^0.25.0" }, "optionalPeers": ["tree-sitter"] }, "sha512-u1NMb2QmRmJQzK35aNSfelvXL1oQStprmR4z5Hg1nxPmunfLtPqkjiQrKreY3aIUOmNECBVlryWSRqxWKCxeLA=="],
 
     "tree-sitter-typescript": ["tree-sitter-typescript@0.23.2", "", { "dependencies": { "node-addon-api": "^8.2.2", "node-gyp-build": "^4.8.2", "tree-sitter-javascript": "^0.23.1" }, "peerDependencies": { "tree-sitter": "^0.21.0" }, "optionalPeers": ["tree-sitter"] }, "sha512-e04JUUKxTT53/x3Uq1zIL45DoYKVfHH4CZqwgZhPg5qYROl5nQjV+85ruFzFGZxu+QeFVbRTPDRnqL9UbU4VeA=="],
 
