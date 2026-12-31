@@ -998,6 +998,13 @@ import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
+function listSettingAsText(key, value) {
+  if (!Array.isArray(value)) return value;
+  if (COMMA_SEPARATED_SETTINGS.has(key)) return value.join(",");
+  if (key !== "CLAUDE_MEM_SKIP_BASH_PATTERNS") return value;
+  const patterns = value.filter((entry) => typeof entry === "string" && entry.trim());
+  return patterns.map((pattern) => `(?:${pattern.trim()})`).join("|");
+}
 function envFileSetsAnthropicBaseUrl(settingsPath) {
   const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
@@ -1058,7 +1065,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, COMMA_SEPARATED_SETTINGS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1080,6 +1087,26 @@ var init_SettingsDefaultsManager = __esm({
       "cohere/north-mini-code:free",
       // Its endpoint list emptied around 2026-12-16 (#7440).
       "meta/muse-ember-1.1:free"
+    ]);
+    COMMA_SEPARATED_SETTINGS = /* @__PURE__ */ new Set([
+      "CLAUDE_MEM_ALLOWED_ORIGINS",
+      "CLAUDE_MEM_SKIP_AGENT_TYPES",
+      "CLAUDE_MEM_REDACT_DISABLED_BUILTINS",
+      "CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES",
+      "CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS",
+      "CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES",
+      "CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS",
+      "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS",
+      "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS",
+      "CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES",
+      "CLAUDE_MEM_TELEGRAM_TRIGGER_CONCEPTS",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_AGENT_IDS",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_TYPES",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_CONCEPTS",
+      "CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS",
+      "CLAUDE_MEM_CCS_ALIGN_VIEWER_IDS",
+      "CLAUDE_MEM_CCS_ALIGN_TRIGGER_TYPES",
+      "CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -2081,7 +2108,7 @@ var init_SettingsDefaultsManager = __esm({
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
-              result[key] = coercePersistedSettingValue(flatSettings[key]);
+              result[key] = listSettingAsText(key, coercePersistedSettingValue(flatSettings[key]));
             }
           }
           return finalize2(result);
@@ -2166,9 +2193,13 @@ function redactSensitive(input2, config2) {
     return `<redacted type='${name}'/>`;
   };
   let redacted = input2;
+  const coloredSpans = collectColoredSpans(input2, patterns);
   if (oversize) {
-    redacted = replaceSpans(input2, collectOversizeSpans(input2, patterns), marker);
+    redacted = replaceSpans(input2, [...collectOversizeSpans(input2, patterns), ...coloredSpans], marker);
   } else {
+    if (coloredSpans.length > 0) {
+      redacted = replaceSpans(input2, [...collectSpans(input2, patterns), ...coloredSpans], marker);
+    }
     for (const pattern of patterns) {
       if (pattern.prefilter && !pattern.prefilter(redacted)) continue;
       pattern.regex.lastIndex = 0;
@@ -2179,6 +2210,30 @@ function redactSensitive(input2, config2) {
     logger.debug("REDACT", "patterns matched", void 0, { counts });
   }
   return { redacted, counts, oversize };
+}
+function collectColoredSpans(input2, patterns) {
+  const separated = input2.replace(COLOR_CODE, (code) => "<".repeat(code.length));
+  if (separated === input2) return [];
+  let visible = "";
+  const positions = [];
+  let cursor2 = 0;
+  const keepUntil = (end) => {
+    visible += input2.slice(cursor2, end);
+    for (; cursor2 < end; cursor2++) positions.push(cursor2);
+  };
+  for (const code of input2.matchAll(COLOR_CODE)) {
+    keepUntil(code.index);
+    cursor2 += code[0].length;
+  }
+  keepUntil(input2.length);
+  return [
+    ...collectSpans(separated, patterns),
+    ...collectSpans(visible, patterns).map((span) => ({ ...span, start: positions[span.start], end: positions[span.end - 1] + 1 }))
+  ];
+}
+function collectSpans(input2, patterns) {
+  if (input2.length > MAX_INPUT_CHARS) return collectOversizeSpans(input2, patterns);
+  return patterns.flatMap((pattern, priority) => pattern.prefilter && !pattern.prefilter(input2) ? [] : Array.from(input2.matchAll(pattern.regex), (match) => ({ start: match.index, end: match.index + match[0].length, name: pattern.name, priority })).filter((span) => span.end > span.start));
 }
 function collectOversizeSpans(input2, patterns) {
   const spans = [];
@@ -2233,12 +2288,12 @@ function replaceSpans(input2, spans, marker) {
     }
   }
   const parts2 = [];
-  let cursor = 0;
+  let cursor2 = 0;
   for (const span of merged) {
-    parts2.push(input2.slice(cursor, span.start), marker(span.name));
-    cursor = span.end;
+    parts2.push(input2.slice(cursor2, span.start), marker(span.name));
+    cursor2 = span.end;
   }
-  parts2.push(input2.slice(cursor));
+  parts2.push(input2.slice(cursor2));
   return parts2.join("");
 }
 function safeParseCustomPatterns(raw) {
@@ -2372,7 +2427,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, COLOR_CODE, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2952,6 +3007,7 @@ var init_redaction = __esm({
     MATCH_CONTEXT_CHARS = 1024;
     customPatternCache = /* @__PURE__ */ new Map();
     warnedCustomPatterns = /* @__PURE__ */ new Set();
+    COLOR_CODE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
     cachedConfig = null;
     cacheStamp = 0;
     CACHE_TTL_MS = 5e3;
@@ -6104,6 +6160,113 @@ var init_request_judge = __esm({
   }
 });
 
+// src/shared/agent-platform.ts
+var AGENT_TOOL_NAME = {
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini",
+  chatgpt: "ChatGPT",
+  "grok-bot": "Grok Bot",
+  cursor: "Cursor",
+  other: null
+};
+function agentTool(source) {
+  switch (source?.trim().toLowerCase().replace(/[ _]+/g, "-")) {
+    case "claude":
+    case "claude-code":
+      return "claude";
+    case "codex":
+    case "codex-cli":
+      return "codex";
+    case "gemini":
+    case "gemini-cli":
+      return "gemini";
+    case "chatgpt":
+    case "chatgpt-work":
+      return "chatgpt";
+    case "grokbot":
+    case "grok-bot":
+      return "grok-bot";
+    case "cursor":
+    case "cursor-ide":
+      return "cursor";
+    default:
+      return "other";
+  }
+}
+
+// src/ui/my-work/src/setup/assets/agents/chatgpt.webp
+var chatgpt_default = "data:image/webp;base64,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";
+
+// src/ui/my-work/src/setup/assets/agents/grok-bot.webp
+var grok_bot_default = "data:image/webp;base64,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";
+
+// src/ui/agent-icons.ts
+var CURSOR_D = "M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z";
+var cursor = "data:image/svg+xml," + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 466.73 532.09"><path d="${CURSOR_D}" fill="#26251e"/></svg>`
+);
+function agentIcon(tool) {
+  switch (tool) {
+    case "cursor":
+      return { src: cursor, background: "#fff" };
+    case "chatgpt":
+      return { src: chatgpt_default, background: "#fff" };
+    case "grok-bot":
+      return { src: grok_bot_default, background: "#000" };
+    default:
+      return null;
+  }
+}
+
+// src/services/work-view/connected-agents.ts
+function instant(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return;
+  const time4 = Date.parse(value);
+  return Number.isFinite(time4) ? new Date(time4).toISOString() : void 0;
+}
+function displayConnection(grant) {
+  const detail = {};
+  const label2 = typeof grant.deviceLabel === "string" ? grant.deviceLabel.trim() : "";
+  if (label2 && label2.length <= 96 && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(label2)) detail.deviceLabel = label2;
+  const connectedAt = instant(grant.connectedAt);
+  const lastUsedAt = instant(grant.lastUsedAt);
+  if (connectedAt) detail.connectedAt = connectedAt;
+  if (lastUsedAt) detail.lastUsedAt = lastUsedAt;
+  if (typeof grant.captureVerified === "boolean") detail.captureVerified = grant.captureVerified;
+  return detail;
+}
+function connectedAgents(accountId, teamId, grants) {
+  const personal = /* @__PURE__ */ new Map();
+  const workspace = /* @__PURE__ */ new Map();
+  for (const grant of grants) {
+    if (!grant || !accountId || grant.accountId !== accountId || grant.active !== true) continue;
+    const rows = grant.teamId === null ? personal : teamId && grant.teamId === teamId ? workspace : null;
+    if (!rows) continue;
+    const source = typeof grant.platform === "string" ? grant.platform.trim() : "";
+    if (!source) continue;
+    const verified = grant.verified === true;
+    const tool = verified ? agentTool(source) : "other";
+    const claude = tool === "claude" && source.toLowerCase() === "claude";
+    const platform = tool === "other" ? source : tool === "claude" && !claude ? "claude-code" : tool;
+    const name = claude ? "Claude" : AGENT_TOOL_NAME[tool] ?? source;
+    const key = JSON.stringify([verified, platform.toLowerCase()]);
+    const row = rows.get(key) ?? {
+      platform,
+      verified,
+      name,
+      icon: verified ? agentIcon(agentTool(platform)) : null,
+      connections: []
+    };
+    row.connections.push(displayConnection(grant));
+    rows.set(key, row);
+  }
+  for (const row of [...personal.values(), ...workspace.values()]) {
+    row.connections.sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? "") || (b.connectedAt ?? "").localeCompare(a.connectedAt ?? ""));
+  }
+  return { personal: [...personal.values()], workspace: [...workspace.values()] };
+}
+
 // src/services/work-view/cloud-renderer-core.mjs
 import { createHash as createHash12 } from "node:crypto";
 
@@ -7254,8 +7417,6 @@ var LEGACY_MISSING_NEXT_STEP = /* @__PURE__ */ new Map([
   [NO_WORK_YET, "no-agent-work"],
   [`${LEGACY_UNBLOCK_PREFIX}${NO_WORK_YET}`, "no-agent-work"]
 ]);
-var KNOWN_TOOLS = ["claude", "codex", "gemini"];
-var PLATFORM_LABEL = { claude: "Claude Code", codex: "Codex", gemini: "Gemini" };
 var UNNAMED_TOOL = "Agent";
 var EVIDENCE_URL = /^\/api\/work-view\/evidence\/([\w-]+)\/\d+$/;
 var EVIDENCE_ROUTE_KINDS = EVIDENCE_KINDS.filter((kind) => kind !== "record");
@@ -7333,7 +7494,7 @@ function recordedConversation(key) {
   return kind === "conversation" && platform && conversationSessionId ? { latestRecordConversation: { platform, conversationSessionId } } : {};
 }
 function toAgent(agent, parentId) {
-  const tool = KNOWN_TOOLS.includes(agent.platformSource) ? agent.platformSource : "other";
+  const tool = agentTool(agent.platformSource);
   const mapped = { id: agent.id, tool, name: agent.label, role: agent.sessionTitle ?? lastPathSegment(agent.project) ?? RECORDED_SESSION_ROLE, deviceId: THIS_COMPUTER.id };
   if (!agent.isSubagent) return mapped;
   const finished = agent.presence?.status === "finished";
@@ -7487,7 +7648,7 @@ function toRequest(raw, agents, now, resolveArea) {
       const [, platform, sessionId] = parseRecordKey(key);
       const session = agents.find((agent) => agent.platformSource === platform && agent.contentSessionId === sessionId && agent.sessionTitle);
       return {
-        tool: PLATFORM_LABEL[platform] ?? UNNAMED_TOOL,
+        tool: AGENT_TOOL_NAME[agentTool(platform)] ?? UNNAMED_TOOL,
         at: key === raw.id && raw.original.atEpoch ? formatDateTime(raw.original.atEpoch) : TIME_NOT_RECORDED,
         ...key === raw.id && raw.original.atEpoch ? { atIso: isoOf(raw.original.atEpoch) } : {},
         // Its session's own title, or null when none is recorded: the screens word that ("{tool} conversation", R2).
@@ -29717,10 +29878,10 @@ function renderReviewStack(records, options = {}) {
   };
 }
 var PAGE_BYTES = 512 * 1024;
-function reviewStackPage(snapshot, cursor) {
+function reviewStackPage(snapshot, cursor2) {
   let offset = 0;
-  if (cursor != null) {
-    const match = /^([a-f0-9]{64})\.(0|[1-9]\d{0,14})$/.exec(cursor);
+  if (cursor2 != null) {
+    const match = /^([a-f0-9]{64})\.(0|[1-9]\d{0,14})$/.exec(cursor2);
     if (!match) throw new ReviewStackError(400, "Invalid review stack cursor.");
     if (match[1] !== snapshot.revision) throw stale();
     offset = Number(match[2]);
@@ -29881,6 +30042,7 @@ export {
   ReviewStackError,
   agentStopFields,
   applyGroupDecisions2 as applyGroupDecisions,
+  connectedAgents,
   createSharedBatch,
   createSharedEntry,
   focusAreaRowFields,

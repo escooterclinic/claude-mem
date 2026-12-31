@@ -1,9 +1,10 @@
 
 import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
-import { isProjectExcluded, matchesAnyGlob } from '../../src/utils/project-filter.js';
+import { isEncodedPathExcluded, isProjectExcluded, matchesAnyGlob } from '../../src/utils/project-filter.js';
 import { homedir, tmpdir } from 'os';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'fs';
 import { join } from 'path';
+import { cwdToDashed } from '../../src/services/context/ObservationCompiler.js';
 
 describe('Project Filter', () => {
   describe('isProjectExcluded', () => {
@@ -11,6 +12,27 @@ describe('Project Filter', () => {
       it('returns false for empty pattern string', () => {
         expect(isProjectExcluded('/Users/test/project', '')).toBe(false);
         expect(isProjectExcluded('/Users/test/project', '   ')).toBe(false);
+      });
+    });
+
+    describe('saved in settings.json as a JSON list', () => {
+      it('excludes what the comma-separated text excludes', () => {
+        for (const patterns of [['/tmp/secret', ' client-* '], ['/tmp/secret, client-*'], '/tmp/secret, client-*']) {
+          expect(isProjectExcluded('/tmp/secret', patterns)).toBe(true);
+          expect(isProjectExcluded('/work/client-a', patterns)).toBe(true);
+          expect(isProjectExcluded('/work/app', patterns)).toBe(false);
+        }
+      });
+
+      it('excludes a folder whose name was written as a number', () => {
+        expect(isProjectExcluded('/work/2024', [2024])).toBe(true);
+        expect(isProjectExcluded('/work/app', [2024])).toBe(false);
+      });
+
+      it('excludes nothing for a list without patterns or a missing setting', () => {
+        for (const patterns of [[], [''], [null], null, undefined]) {
+          expect(isProjectExcluded('/work/app', patterns)).toBe(false);
+        }
       });
     });
 
@@ -349,6 +371,47 @@ describe('Project Filter', () => {
           expect(isProjectExcluded(unrelated, link)).toBe(false);
         }
       });
+    });
+  });
+
+  describe('isEncodedPathExcluded', () => {
+    const home = homedir();
+
+    it.each([
+      ['/srv/clients/secret', '/srv/clients/secret'],
+      ['/srv/clients/secret', '/srv/clients/secret/'],
+      ['/srv/clients/secret', '/srv/clients/*'],
+      ['/srv/clients/a/deep', '/srv/clients/**'],
+      ['/srv/clients', '/srv/clients/**'],
+      ['/srv/clients/secret', '/srv/**/secret'],
+      ['/srv/secret', '/srv/**/secret'],
+      ['/srv/clients/app1', '/srv/clients/app?'],
+      ['/srv/clients/my_app.v2', 'my_app.v2'],
+      [`${home}/work/x`, '~/work/*'],
+      [`${home}/work/x`, '~\\work\\*'],
+      ['C:\\Clients\\Secret', 'c:/clients/**'],
+      ['/srv/clients/secret', 'other, /srv/clients/*'],
+    ])('%s is excluded by %s, by path and by folder name', (path, pattern) => {
+      expect(isProjectExcluded(path, pattern)).toBe(true);
+      expect(isEncodedPathExcluded(cwdToDashed(path), pattern)).toBe(true);
+    });
+
+    it.each([
+      ['/srv/open/app', '/srv/clients/**'],
+      ['/srv/clientside', '/srv/clients/**'],
+      ['/srv/clientside', '/srv/client/**'],
+      ['/srv/clients/secret', '/srv/clients'],
+      ['/srv/clients/secret', 'clients'],
+      ['/srv/Clients', '/srv/clients'],
+      ['/srv/open/app', ''],
+      ['/srv/open/app', ' , '],
+    ])('%s is not excluded by %j', (path, pattern) => {
+      expect(isProjectExcluded(path, pattern)).toBe(false);
+      expect(isEncodedPathExcluded(cwdToDashed(path), pattern)).toBe(false);
+    });
+
+    it('skips a folder whose name an excluded one could also have produced', () => {
+      expect(isEncodedPathExcluded(cwdToDashed('/srv/work-old'), '/srv/work/*')).toBe(true);
     });
   });
 });

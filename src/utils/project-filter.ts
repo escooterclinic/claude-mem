@@ -123,15 +123,25 @@ export function matchesAnyGlob(folderPath: string, patterns: string[]): boolean 
   return false;
 }
 
-export function isProjectExcluded(projectPath: string, exclusionPatterns: string): boolean {
-  if (!exclusionPatterns || !exclusionPatterns.trim()) {
+/**
+ * CLAUDE_MEM_EXCLUDED_PROJECTS as comma-separated text. settings.json is
+ * hand-edited JSON and SettingsDefaultsManager passes a list through untouched,
+ * so `["~/a", "~/b"]` arrives as an array, which String() joins with commas.
+ */
+export function exclusionPatternText(setting: unknown): string {
+  return String(setting ?? '').trim();
+}
+
+export function isProjectExcluded(projectPath: string, exclusionPatterns: unknown): boolean {
+  const patternText = exclusionPatternText(exclusionPatterns);
+  if (!patternText) {
     return false;
   }
 
   const normalizedProjectPath = normalizePath(projectPath);
   const projectBasename = basename(normalizedProjectPath);
 
-  const patternList = exclusionPatterns
+  const patternList = patternText
     .split(',')
     .map(p => p.trim())
     .filter(Boolean);
@@ -148,4 +158,27 @@ export function isProjectExcluded(projectPath: string, exclusionPatterns: string
   }
 
   return false;
+}
+
+/**
+ * isProjectExcluded for a path known only by its `~/.claude/projects` folder
+ * name, where every character but letters and digits is a `-` (`cwdToDashed`).
+ * `/` and `-` look the same there, so a wildcard can also cover a sibling:
+ * `~/work/*` matches the name of `~/work-old`. A folder that might be excluded
+ * counts as excluded.
+ */
+export function isEncodedPathExcluded(encodedPath: string, exclusionPatterns: unknown): boolean {
+  const ignoreCase = /^[A-Za-z]--/.test(encodedPath);
+  return exclusionPatternText(exclusionPatterns).split(',').map(p => p.trim()).filter(Boolean).some(entry => {
+    const pattern = expandPattern(entry);
+    const regex = pattern.replace(/\/\*\*$/, '').split(/(\*\*\/|\*+|\?)/).map(part => {
+      if (part === '**/') return '(?:.*-)?';
+      if (part.startsWith('*')) return '.*';
+      return part === '?' ? '.' : part.replace(/[^a-zA-Z0-9]/g, '-');
+    }).join('');
+    // A pattern without a slash names a folder at any depth; `dir/**` also covers `dir` itself.
+    const parents = pattern.includes('/') ? '' : '(?:.*-)?';
+    const children = pattern.endsWith('/**') ? '(?:-.*)?' : '';
+    return new RegExp(`^${parents}${regex}${children}$`, ignoreCase ? 'i' : '').test(encodedPath);
+  });
 }

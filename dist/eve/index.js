@@ -328,12 +328,43 @@ function redactUriCredentials(text) {
     return scheme + REDACTED + "@" + rest.slice(at + 1);
   });
 }
+var COLOR_CODE_RE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
+var CUT_COLOR_CODE_RE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9:]*$/;
+function redactColored(text) {
+  const separated = text.replace(COLOR_CODE_RE, (code) => "<".repeat(code.length));
+  if (separated === text) return text;
+  let visible = "";
+  const positions = [];
+  let cursor = 0;
+  const keepUntil = (end) => {
+    visible += text.slice(cursor, end);
+    for (; cursor < end; cursor++) positions.push(cursor);
+  };
+  for (const code of text.matchAll(COLOR_CODE_RE)) {
+    keepUntil(code.index);
+    cursor += code[0].length;
+  }
+  keepUntil(text.length);
+  const spansIn = (view) => SECRET_PATTERNS.flatMap((re) => Array.from(view.matchAll(re), (match) => ({ start: match.index, end: match.index + match[0].length })));
+  const spans = [
+    ...spansIn(separated),
+    ...spansIn(visible).map(({ start, end }) => ({ start: positions[start], end: positions[end - 1] + 1 }))
+  ].sort((a, b) => a.start - b.start);
+  let out = "";
+  let done = 0;
+  for (const { start, end } of spans) {
+    if (start >= done) out += text.slice(done, start) + REDACTED;
+    done = Math.max(done, end);
+  }
+  return out + text.slice(done);
+}
 function redactSecrets(text) {
   let out = text;
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, REDACTED);
   out = redactUriCredentials(out);
   out = out.replace(COOKIE_RE, `$1$2${REDACTED}`);
-  return out.replace(KEYVALUE_RE, `$1${REDACTED}`);
+  out = out.replace(KEYVALUE_RE, (match, key) => key + REDACTED + (CUT_COLOR_CODE_RE.exec(match)?.[0] ?? ""));
+  return redactColored(out);
 }
 var STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
 var ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;

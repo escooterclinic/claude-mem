@@ -1,3 +1,4 @@
+import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
@@ -801,6 +802,7 @@ export class SessionManager {
       type: 'observation',
       ...(data.captureProject ? { captureProject: data.captureProject } : {}),
       tool_name: data.tool_name,
+      ...(data.mcpToolName ? { mcpToolName: data.mcpToolName } : {}),
       tool_input: data.tool_input,
       tool_response: data.tool_response,
       prompt_number: data.prompt_number,
@@ -817,6 +819,9 @@ export class SessionManager {
     };
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
+    if (messageId && (data.mcpToolName || mcpAppFromTool(data.tool_name, undefined, session.platformSource))) {
+      session.teamFilingBlocked = true;
+    }
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
     const toolSummary = logSafeToolSummary(data.tool_name, data.tool_input);
     if (messageId === 0) {
@@ -840,6 +845,7 @@ export class SessionManager {
     cwd?: string,
     gitHead?: { branch: string | null; commitSha: string } | null,
     userRequest?: string,
+    turnProject?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -855,7 +861,7 @@ export class SessionManager {
       // Stop may already name a different checkout from the active prompt.
       ...(session.platformSource === 'codex' ? {
         captureProject: cwd?.trim() ? getProjectContext(cwd).primary : session.project,
-      } : {}),
+      } : turnProject ? { captureProject: turnProject } : {}),
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.

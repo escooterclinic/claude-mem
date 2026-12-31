@@ -1,7 +1,7 @@
 {
   "name": "claude-mem",
   "mcpName": "ai.cmem/claude-mem",
-  "version": "18.2.0",
+  "version": "18.3.1",
   "description": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
   "keywords": [
     "claude",
@@ -43,6 +43,7 @@
     "./modes/*": "./plugin/modes/*"
   },
   "files": [
+    "connect.js",
     "dist",
     ".agents/plugins/marketplace.json",
     ".claude-plugin",
